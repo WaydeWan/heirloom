@@ -7,6 +7,8 @@ import type { Group, RiskFlag } from "./types";
 
 export interface ClassifyInput {
   kind: "sol" | "stake" | "lst" | "token" | "nft";
+  /** For stake accounts: whether the SOL is still staked. */
+  stakeState?: "activating" | "active" | "deactivating" | "inactive" | "not-delegated";
   name: string;
   symbol: string;
   mint: string | null;
@@ -106,11 +108,14 @@ export function classify(input: ClassifyInput): ClassifyOutput {
     return { group: "value", reasons: ["SOL, the main currency of the Solana network. Valued at the CoinGecko market price."], flags };
   }
   if (input.kind === "stake") {
-    return {
-      group: "value",
-      reasons: ["Staked SOL: SOL lent to a validator to earn rewards. Valued at the SOL market price. It has to be unstaked before it can be moved."],
-      flags,
-    };
+    const st = input.stakeState;
+    const reason =
+      st === "inactive" || st === "not-delegated"
+        ? "SOL in a stake account that is no longer staked, so it can be withdrawn without waiting. Valued at the SOL market price."
+        : st === "deactivating"
+          ? "SOL in a stake account that is being unstaked; it can usually be withdrawn after the current epoch ends. Valued at the SOL market price."
+          : "Staked SOL: SOL lent to a validator to earn rewards. Valued at the SOL market price. It has to be unstaked before it can be moved.";
+    return { group: "value", reasons: [reason], flags };
   }
 
   const traded = input.hasMarket && input.reserveUsd !== null && input.reserveUsd >= 1000;

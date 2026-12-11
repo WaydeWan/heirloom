@@ -5,7 +5,7 @@ export function Attribution({ compact = false }: { compact?: boolean }) {
   return (
     <p className={compact ? "text-xs text-muted" : "text-sm text-muted"}>
       Data provided by{" "}
-      <a className="underline decoration-line underline-offset-2 hover:text-ink" href="https://www.coingecko.com/en/api" target="_blank" rel="noreferrer">
+      <a className="underline decoration-line underline-offset-2 hover:text-ink" href="https://www.coingecko.com" target="_blank" rel="noreferrer">
         CoinGecko
       </a>
       . On-chain data provided by{" "}

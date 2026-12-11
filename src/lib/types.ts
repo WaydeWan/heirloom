@@ -190,6 +190,8 @@ export interface ScanResult {
   sources: ScanSource[];
   /** Was the wallet active (signed anything itself) after the date of death? */
   ownerActivityAfterDate: { signedByOwner: number; total: number; incomplete: boolean } | null;
+  /** The address is a program-derived address (a DAO treasury, a vault): no personal key can sign for it. */
+  programControlled: boolean;
   /** Some price lookups failed (not "no market"): the result should not be cached and a retry is suggested. */
   pricesIncomplete: boolean;
   /** How the holdings on the date were obtained, and whether that worked fully. */

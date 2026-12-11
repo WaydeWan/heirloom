@@ -1,3 +1,4 @@
+import { SOURCE_LABEL } from "./format";
 import type { ScanResult } from "./types";
 
 function cell(v: unknown): string {
@@ -17,6 +18,7 @@ export function toCsv(r: ScanResult): string {
     "symbol",
     "mint_or_account",
     "quantity_on_date_of_death",
+    "how_quantity_on_date_was_found",
     "price_on_date_usd",
     "price_on_date_source",
     "price_on_date_time_utc",
@@ -26,7 +28,7 @@ export function toCsv(r: ScanResult): string {
     "price_today_source",
     "value_today_usd",
     "realistic_sale_value_today_usd",
-    "reason",
+    "reasons",
   ];
   const rows: string[][] = [header];
   for (const h of r.holdings) {
@@ -38,22 +40,23 @@ export function toCsv(r: ScanResult): string {
         h.symbol,
         h.mint ?? h.accounts[0] ?? "",
         h.quantityAtDate,
+        h.quantityAtDateMethod,
         h.priceAtDate.usd,
-        h.priceAtDate.source,
+        SOURCE_LABEL[h.priceAtDate.source] + (h.priceAtDate.note ? ` (${h.priceAtDate.note})` : ""),
         h.priceAtDate.at,
         h.valueAtDate,
         h.quantity,
         h.priceNow.usd,
-        h.priceNow.source,
+        SOURCE_LABEL[h.priceNow.source],
         h.valueNow,
         h.sale?.usd ?? "",
-        h.reasons[0] ?? "",
+        h.reasons.join(" "),
       ].map(cell),
     );
   }
   for (const e of r.emptyAccounts) {
     const what = e.closable ? "can be reclaimed by closing it" : `cannot be reclaimed by this wallet: ${e.why ?? "see the report"}`;
-    rows.push(["empty account (rent deposit)", "empty", "", "", e.address, 0, "", "", "", "", 0, "", "", "", "", `Holds ${(e.lamports / 1e9).toFixed(6)} SOL of deposit, which ${what}`].map(cell));
+    rows.push(["empty account (rent deposit)", "empty", "", "", e.address, 0, "", "", "", "", "", 0, "", "", "", "", `Holds ${(e.lamports / 1e9).toFixed(6)} SOL of deposit, which ${what}`].map(cell));
   }
   rows.push([]);
   rows.push(["Notes"].map(cell));
@@ -62,5 +65,6 @@ export function toCsv(r: ScanResult): string {
   for (const c of r.caveats) rows.push([c].map(cell));
   rows.push(["Data provided by CoinGecko (https://www.coingecko.com/en/api). On-chain data provided by GeckoTerminal (https://www.geckoterminal.com). Wallet contents read from the Solana blockchain."].map(cell));
   rows.push(["Estimates only; not legal, tax or financial advice."].map(cell));
-  return rows.map((r) => r.join(",")).join("\r\n") + "\r\n";
+  // A byte-order mark so spreadsheet apps read names in other alphabets correctly.
+  return "\uFEFF" + rows.map((r) => r.join(",")).join("\r\n") + "\r\n";
 }

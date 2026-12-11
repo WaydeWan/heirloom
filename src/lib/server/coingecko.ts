@@ -15,9 +15,14 @@ const GT_PUBLIC = "https://api.geckoterminal.com/api/v2";
 
 export type CgMode = "pro" | "demo" | "keyless";
 
+// A free Demo key used with COINGECKO_API_TIER=pro (the .env.example default) is detected on the
+// first refusal, and the client switches to the Demo API for the rest of the process.
+let demoDetected = false;
+
 export function cgMode(): CgMode {
   const cfg = serverConfig();
   if (!cfg.coingecko.key) return "keyless";
+  if (demoDetected) return "demo";
   return cfg.coingecko.tier === "demo" ? "demo" : "pro";
 }
 
@@ -100,6 +105,11 @@ export async function cg<T>(
     return data;
   } catch (e) {
     if (e instanceof HttpError) {
+      // CoinGecko tells Demo keys sent to the Pro server to use the public server instead.
+      if (cgMode() === "pro" && !demoDetected && (e.status === 400 || e.status === 401) && /demo/i.test(e.body ?? "")) {
+        demoDetected = true;
+        return cg<T>(path, params, opts);
+      }
       if (e.status === 401 || e.status === 403) refused.add(opts.family);
       throw new CgError(e.status, opts.family, `CoinGecko ${opts.family} answered HTTP ${e.status}`);
     }

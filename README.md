@@ -27,7 +27,7 @@ Screenshots use the sample wallet: the public treasury of a Solana DAO, not a pe
 4. **Three groups, each with its reasons.**
    - *Has real value*: liquid, valued at the market price.
    - *Hard to sell*: thin liquidity or no market. Heirloom estimates a realistic sale value for the whole holding from the token's pool balances, next to the face value.
-   - *Spam or scam, don't touch*: links and bait words in names, copies of CoinGecko-listed tokens (including look-alike letters from other alphabets and invisible characters), CoinGecko honeypot flags, worthless tokens that arrived after the date of death.
+   - *Spam or scam, don't touch*: links and bait words in names, copies of CoinGecko-listed tokens (including look-alike letters from other alphabets and invisible characters), CoinGecko honeypot flags, and unrequested copies of real tokens. A token that is merely worthless, with no sign of bait, goes to "hard to sell" instead.
 5. **A printable estate report** (print-styled page, save as PDF) and a **CSV** for the accountant.
 6. **A next-steps checklist** in plain words: unstaking, deposits to reclaim, spam to leave alone, records to keep, other wallets to look for. Sources for each fact: [docs/checklist-facts.md](docs/checklist-facts.md).
 7. **A family letter, for planning ahead.** A living owner enters their own public address and prints a one-page map for their family: what the wallet holds, what is easy to miss, what to do, and blanks to fill in by hand (where the recovery phrase is kept, who to call). Nothing private is typed into the site and nothing is locked in a contract.
@@ -56,7 +56,7 @@ The realistic sale value of a thinly traded token comes from its total trading l
 
 Both numbers reproduce from the scripts and data in this repo ([docs/measurements.md](docs/measurements.md)).
 
-- **Date-of-death prices.** For 21 Solana tokens that also trade on Coinbase or Kraken, on 45 dates from January 2025 to November 2026 (933 token-days), Heirloom's end-of-day price was within 1% of the exchange's daily close 95.1% of the time and within 5% 99.1% of the time (median difference 0.14%). Cross-checking CoinGecko's aggregated price against the on-chain close is what lifts the 5% figure from 96.9% and cuts the worst case from 151% to 24%.
+- **Date-of-death prices.** For 21 Solana tokens that also trade on Coinbase or Kraken, on 45 dates from January 2025 to November 2026 (933 token-days), Heirloom's end-of-day price was within 1% of the exchange's daily close 95.1% of the time and within 5% 99.1% of the time (median difference 0.14%). Cross-checking CoinGecko's aggregated price against the on-chain close lifts the 5% figure from 96.9%; the largest remaining difference (24%, TRUMP on one date) is a case where the on-chain close was the outlier, and Heirloom shows both prices there.
 - **False alarms.** Of Jupiter's 3,842 verified tokens, Heirloom labels 1 as spam (0.03%) when the token was held on the date of death, and 6 (0.16%) in a worst case where every token arrived afterwards. The first run flagged 15; three rules were changed after seeing those cases, so this is not an independent test (details in the doc).
 
 ## How Solana is used
@@ -104,7 +104,8 @@ node --conditions=react-server --import tsx scripts/scan-cli.ts <address> <YYYY-
 ## Limits
 
 - One Solana wallet at a time. Exchange balances and other blockchains are not visible.
-- Staked SOL is shown at today's balance on both dates; that balance includes rewards earned after the date of death.
+- Holdings on the date of death are rebuilt from up to 400 transactions after that date within about 35 seconds (60 transactions on the public RPC). A wallet with more activity than that is shown with today's quantities, and the date-of-death total is marked approximate.
+- Staked SOL on the date of death includes the staking rewards added since; rewards are not transactions, so they cannot be reversed.
 - Deposits in DeFi apps appear only as the receipt tokens those apps issue, often without a price.
 - Values are market estimates, not appraisals. Heirloom is not legal, tax or financial advice.
 

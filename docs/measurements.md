@@ -28,11 +28,11 @@ The cross-check replaced the aggregated price in 29 of 933 token-days. What it f
 
 What is left above 5% (8 token-days, all listed in `results.csv`):
 - mSOL on 4 dates: there was no on-chain daily close to check against, so the aggregated price (6-20% low) was kept.
-- TRUMP on 3 dates and TNSR on 1: here the on-chain close was the outlier (about 22% and 6% above the exchanges) and the aggregated price was right. Heirloom shows both prices in these cases, so an adviser can check.
+- TRUMP on 3 dates and TNSR on 1: here the on-chain close was the outlier (22-24% and 6% above the exchanges) and the aggregated price was right, so the cross-check made these 4 worse; the largest remaining difference (24.4%) is one of them. Heirloom shows both prices in these cases, so an adviser can check.
 
 **Limits.** Only tokens that trade on a big exchange can be checked this way, so this sample is the liquid end of the market; long-tail tokens have no independent price to compare with. The cross-check rule was added after seeing the outliers in this same sample, so the "with cross-check" column is not a held-out test of the rule; the "aggregated price only" column is the untuned baseline.
 
-Reproduce: `node --conditions=react-server --import tsx scripts/measure/valuation-check.ts` (inputs in `data/measure/valuation/inputs.json`, every observed price in `results.csv`).
+Reproduce: `node --conditions=react-server --import tsx scripts/measure/valuation-check.ts` (inputs in `data/measure/valuation/inputs.json`, every observed price in `results.csv`). A new run fetches live data and overwrites these files (`git diff` shows what changed). To recompute the summary offline from the saved prices: `node --import tsx scripts/measure/summarize.ts`.
 
 ## 2. How often does Heirloom tell a family to ignore a real token?
 

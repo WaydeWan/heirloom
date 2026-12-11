@@ -30,7 +30,7 @@ import {
   type WalletBalance,
 } from "./coingecko";
 import { dasAvailable, getAssetsByOwner, type DasAsset } from "./das";
-import { effectiveRpc } from "./env";
+import { effectiveRpc, serverConfig } from "./env";
 import { rebuildSince, rebuildStakeAccounts } from "./history";
 import { limiter } from "./http";
 import {
@@ -209,7 +209,11 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
       caveats.push("Compressed collectibles could not be checked this time.");
     }
   } else {
-    caveats.push("Compressed collectibles (a cheap kind of NFT, often used for spam) were not checked, because no DAS data provider is configured.");
+    caveats.push(
+      serverConfig().heliusKey
+        ? "Compressed collectibles (a cheap kind of NFT, often used for spam) were not checked: the configured data provider rejected its key."
+        : "Compressed collectibles (a cheap kind of NFT, often used for spam) were not checked, because no DAS data provider is configured.",
+    );
   }
 
   // ---------------------------------------------------------------- 2. History after the date
@@ -493,7 +497,9 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
     const delta = history.tokenDeltaRaw.get(mint) ?? BigInt(0);
     const rawAtDate = rawNow - delta;
     const qtyAtDate = history.complete ? toUi(rawAtDate < BigInt(0) ? BigInt(0) : rawAtDate, decimals) : qtyNow;
-    const changes: Change[] = (history.tokenChanges.get(mint) ?? []).map((c) => ({ at: c.at, signature: c.signature, delta: toUi(c.deltaRaw < BigInt(0) ? -c.deltaRaw : c.deltaRaw, decimals) * (c.deltaRaw < BigInt(0) ? -1 : 1) }));
+    const changes: Change[] = (history.tokenChanges.get(mint) ?? [])
+      .map((c) => ({ at: c.at, signature: c.signature, delta: toUi(c.deltaRaw < BigInt(0) ? -c.deltaRaw : c.deltaRaw, decimals) * (c.deltaRaw < BigInt(0) ? -1 : 1) }))
+      .sort((a, b) => a.at.localeCompare(b.at));
     let priceNow: PricePoint = { usd: null, source: "none", at: null };
     if (mint === WSOL_MINT) priceNow = { usd: Number.isFinite(solNow) ? solNow : null, source: "coingecko-simple-price", at: solNowAt };
     else if (coinId && simple[coinId]?.usd !== undefined) {
@@ -662,6 +668,7 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
   // Leave room inside a 60-second serverless limit: later lookups are skipped and reported.
   const priceDeadline = startedAt + 50_000;
   let dateLookupTimedOut = false;
+  let dateLookupErrors = 0;
   const solChart = await coinChartRange(SOL_COINGECKO_ID, dayStartUnix, cutoffUnix + 3600).catch(() => [] as Array<[number, number]>);
   const solPoint = pickAtOrBefore(solChart, endMs);
   const solAtDatePrice: PricePoint = solPoint
@@ -678,6 +685,11 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
   await Promise.all(
     holdings.map((h) =>
       dateLimit(async () => {
+        // A lookup that errored (not "no data", not "not in this plan") makes the result incomplete.
+        let failed = false;
+        const noteErr = (e: unknown) => {
+          if (!(e instanceof CgError) || ![401, 403, 404].includes(e.status)) failed = true;
+        };
         if (Date.now() > priceDeadline && h.kind !== "sol" && h.kind !== "stake" && h.mint !== WSOL_MINT) {
           dateLookupTimedOut = true;
           h.priceAtDate = { usd: null, source: "none", at: null, note: "Not looked up: the lookup ran out of time. Run it again to fill this in." };
@@ -719,13 +731,13 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
               .then((pts) => {
                 agg = pickAtOrBefore(pts, endMs);
               })
-              .catch(() => undefined),
+              .catch(noteErr),
             tokenOhlcvDay(h.mint!, cutoffUnix + 1, 3)
               .then((candles) => {
                 const c = candles.find((k) => k[0] === dayStartUnix);
                 if (c && c[4] > 0) onchainClose = [(c[0] + 86400) * 1000, c[4]];
               })
-              .catch(() => undefined),
+              .catch(noteErr),
           ]);
           const a = agg as [number, number] | null;
           const o = onchainClose as [number, number] | null;
@@ -761,8 +773,8 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
             };
             return;
           }
-        } catch {
-          /* fall back to the pool endpoint */
+        } catch (e) {
+          noteErr(e); // then fall back to the pool endpoint
         }
         const pool = (h as HoldingInternal)._onchain?.topPool?.address;
         if (pool) {
@@ -778,9 +790,14 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
               };
               return;
             }
-          } catch {
-            /* no data */
+          } catch (e) {
+            noteErr(e);
           }
+        }
+        if (failed) {
+          dateLookupErrors++;
+          h.priceAtDate = { usd: null, source: "none", at: null, note: "The price service did not answer for this date. Run the lookup again to fill it in." };
+          return;
         }
         h.priceAtDate = { usd: null, source: "none", at: null, note: "No market price found for that date." };
       }),
@@ -826,6 +843,7 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
     h.sale = sale;
     const out = classify({
       kind: h.kind,
+      stakeState: h.stake?.state,
       name: h.name,
       symbol: h.symbol,
       mint: h.mint,
@@ -915,6 +933,8 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
   const refusals = refusedFamilies();
   if (refusals.includes("token-ohlcv")) caveats.push("CoinGecko's token price-history endpoint is not available with the current key; date-of-death prices for unlisted tokens came from each token's main pool instead.");
   if (cgMode() === "keyless") caveats.push("Running without a CoinGecko API key (development mode): some CoinGecko data was not available.");
+  if (dateLookupErrors > 0)
+    caveats.push(`The price service did not answer for ${dateLookupErrors} price${dateLookupErrors === 1 ? "" : "s"} on the date of death; those items are left out of the total for that date. Run the lookup again to fill them in.`);
   if (dateLookupTimedOut) caveats.push("Some prices for the date of death were not looked up because the lookup ran out of time; those items are left out of the total for that date. Running the lookup again usually fills them in.");
   if (unpricedAtDate > 0) caveats.push(`${unpricedAtDate} item${unpricedAtDate === 1 ? " has" : "s have"} no price for the date of death and ${unpricedAtDate === 1 ? "is" : "are"} left out of the total for that date.`);
 
@@ -949,7 +969,8 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
     epoch,
     caveats: [...new Set(caveats)],
     sources,
-    pricesIncomplete: priceLookupFailed.size > 0 || simpleFailed || solUnpricedOnDate || dateLookupTimedOut,
+    programControlled: !PublicKey.isOnCurve(new PublicKey(owner).toBytes()),
+    pricesIncomplete: priceLookupFailed.size > 0 || simpleFailed || solUnpricedOnDate || dateLookupTimedOut || dateLookupErrors > 0,
     rebuild: { complete: history.complete, method: history.method, reason: history.incompleteReason },
     ownerActivityAfterDate: {
       signedByOwner: history.signedByOwner.length,

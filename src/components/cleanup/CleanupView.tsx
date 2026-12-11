@@ -7,6 +7,7 @@ import { useCallback, useEffect, useState } from "react";
 import { nameFlags } from "@/lib/classify";
 import { checkLookalike } from "@/lib/lookalike";
 import { shortAddr } from "@/lib/format";
+import { looksSecret } from "@/lib/secrets";
 import { batchItems, instructionsFor, lamportsReturned, type CleanupItem } from "@/lib/solana/cleanupTx";
 import { TOKEN_2022_PROGRAM, TOKEN_PROGRAM } from "@/lib/solana/constants";
 import { buildPracticeKit, toTransaction } from "@/lib/solana/practiceKit";
@@ -21,6 +22,7 @@ const TOKEN_ERRORS: Record<number, string> = {
   11: "the account still holds tokens",
   17: "the token's issuer has frozen this account",
   18: "token decimals did not match",
+  35: "the account still holds fees that the token keeps back; they have to be collected first",
 };
 
 export function explainSimError(err: string | null): string {
@@ -31,7 +33,10 @@ export function explainSimError(err: string | null): string {
   return `It would fail (${err.slice(0, 120)}).`;
 }
 
-export function CleanupView({ address }: { address: string | null }) {
+export function CleanupView({ address: initial }: { address: string | null }) {
+  const [address, setAddress] = useState<string | null>(initial);
+  const [input, setInput] = useState("");
+  const [inputError, setInputError] = useState<string | null>(null);
   return (
     <div className="mx-auto max-w-4xl px-5 py-10">
       <h1 className="font-serif text-4xl font-semibold tracking-tight">Optional clean-up</h1>
@@ -40,7 +45,51 @@ export function CleanupView({ address }: { address: string | null }) {
         SOL deposits, and burning spam tokens removes the bait. Heirloom prepares the transactions and checks them first; you approve each one in your own
         wallet app. Heirloom never sees the recovery phrase or the private key.
       </p>
-      {address && <MainnetPreview address={address} />}
+      {address ? (
+        <MainnetPreview key={address} address={address} />
+      ) : (
+        <section className="mt-8 rounded-xl border border-line bg-card p-6 shadow-sm">
+          <h2 className="font-serif text-2xl font-semibold">Preview the clean-up for a wallet</h2>
+          <p className="mt-1 text-[15px] text-muted">Solana mainnet, read-only: Heirloom builds the transactions and simulates them. Nothing is signed or sent.</p>
+          <form
+            className="mt-4 flex flex-wrap gap-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const a = input.trim();
+              if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(a)) {
+                setInputError("Please paste a Solana wallet address (32 to 44 letters and numbers).");
+                return;
+              }
+              setInputError(null);
+              setAddress(a);
+            }}
+          >
+            <input
+              value={input}
+              onChange={(e) => {
+                const v = e.target.value;
+                if (looksSecret(v)) {
+                  setInput("");
+                  setInputError("That looks like a recovery phrase or a private key, so it was cleared. Only the public address is needed.");
+                  return;
+                }
+                setInput(v);
+              }}
+              placeholder="Wallet address"
+              aria-label="Wallet address"
+              className="min-w-0 flex-1 rounded-lg border border-line bg-card px-4 py-2.5 font-mono text-[15px] focus:border-accent focus:outline-none"
+            />
+            <button type="submit" className="rounded-lg bg-accent px-5 py-2.5 text-white">
+              Preview
+            </button>
+          </form>
+          {inputError && (
+            <p role="alert" className="mt-2 text-sm text-spam">
+              {inputError}
+            </p>
+          )}
+        </section>
+      )}
       <WalletProviders>
         <DevnetPractice />
       </WalletProviders>
@@ -307,7 +356,10 @@ function DevnetPractice() {
             settings → Testnet mode), connect it here, and try the whole clean-up safely.
           </p>
         </div>
-        <WalletMultiButton />
+        <div className="flex flex-col items-end gap-1">
+          <WalletMultiButton />
+          <span className="text-xs text-muted">No wallet yet? Install Phantom or Solflare, then switch it to devnet.</span>
+        </div>
       </div>
 
       {connected && publicKey && (

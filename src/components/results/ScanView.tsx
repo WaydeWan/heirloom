@@ -208,7 +208,7 @@ function Results({ r, isSample, sampleNote }: { r: ScanResult; isSample: boolean
 
       <p className="mt-2 text-xs text-muted">
         Prices: data provided by{" "}
-        <a className="underline underline-offset-2" href="https://www.coingecko.com/en/api" target="_blank" rel="noreferrer">
+        <a className="underline underline-offset-2" href="https://www.coingecko.com" target="_blank" rel="noreferrer">
           CoinGecko
         </a>
         ; on-chain data provided by{" "}
@@ -264,6 +264,9 @@ function Results({ r, isSample, sampleNote }: { r: ScanResult; isSample: boolean
               </span>
             ))}
             . Heirloom rebuilt what the wallet held on that date from its transaction history, so the values on that date use the quantities it held then.
+            {r.programControlled
+              ? " This address is controlled by a program (here, a DAO's governance), not by a personal key, so money can leave it without anyone signing with its key; that is why there is no warning about the wallet being used."
+              : ""}
           </Alert>
         </section>
       )}
@@ -277,8 +280,12 @@ function Results({ r, isSample, sampleNote }: { r: ScanResult; isSample: boolean
             </Alert>
           )}
           {stakes.length > 0 && (
-            <Alert tone="accent" title={`${qty(stakes.reduce((s, h) => s + h.quantity, 0))} SOL is staked`}>
-              Staked SOL is easy to miss: many wallet apps show it separately, and it has to be unstaked before it can be moved. See the next steps below.
+            <Alert tone="accent" title={`${qty(stakes.reduce((s, h) => s + h.quantity, 0))} SOL is in stake accounts`}>
+              {stakes.some((h) => h.stake?.state === "active" || h.stake?.state === "activating")
+                ? "Staked SOL is easy to miss: many wallet apps show it separately, and it has to be unstaked before it can be moved. See the next steps below."
+                : stakes.some((h) => h.stake?.state === "deactivating")
+                  ? "Stake accounts are easy to miss: many wallet apps show them separately. This SOL is already being unstaked; see the next steps below."
+                  : "Stake accounts are easy to miss: many wallet apps show them separately. This SOL is no longer staked, so it can be withdrawn without waiting; see the next steps below."}
             </Alert>
           )}
           {closable.length > 0 && (

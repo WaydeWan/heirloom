@@ -66,7 +66,7 @@ export function HoldingRow({ h, epochEndsInHours, dodLabel }: { h: Holding; epoc
           <Detail label={`Quantity on ${dodLabel}`}>
             {h.quantityAtDate === null ? "Unknown" : qty(h.quantityAtDate)} <span className="text-muted">({h.quantityAtDateMethod})</span>
           </Detail>
-          {h.sale && (
+          {h.sale && (h.group === "hard" || (h.sale.usd !== null && h.valueNow !== null && h.sale.usd < h.valueNow * 0.995)) && (
             <Detail label="Realistic sale value today">
               {h.sale.usd === null ? "Could not be estimated" : usd(h.sale.usd)}
               <span className="block text-muted">{h.sale.method}</span>

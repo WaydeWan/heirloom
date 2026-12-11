@@ -201,8 +201,10 @@ export function ReportView({ address, date }: { address: string; date: string })
             Staked SOL includes staking rewards earned after the date.
           </li>
           <li>
-            Prices on the date: for coins listed on CoinGecko, the last CoinGecko hourly price at or before 00:00 UTC on the following day; for other tokens,
-            the GeckoTerminal daily close of the token&apos;s most liquid pool; for collectibles, the CoinGecko collection floor price.
+            Prices on the date: for coins listed on CoinGecko, the last CoinGecko hourly price at or before 00:00 UTC on the following day, checked against the
+            token&apos;s on-chain daily close (when they differ by more than 5%, the on-chain close is used and both are noted); for other tokens, the
+            GeckoTerminal daily close of the token; for collectibles, the CoinGecko collection floor price. Values on the date use market prices; values today
+            for hard-to-sell items use the realistic sale value.
           </li>
           <li>
             Groups: &quot;spam&quot; uses the token&apos;s name, market data, CoinGecko security data and when it arrived; &quot;hard to sell&quot; uses pool
@@ -266,7 +268,13 @@ function SumRow({ label, t }: { label: string; t: { now: number; atDate: number;
 }
 
 function HoldingRows({ h, i }: { h: Holding; i: number }) {
-  const label = h.kind === "stake" ? `Staked SOL (stake account ${shortAddr(h.accounts[0], 4)})` : `${h.name}${h.symbol && h.kind !== "sol" ? ` (${h.symbol})` : ""}`;
+  const isName = h.kind === "nft" && h.symbol.trim().toLowerCase() === ".sns";
+  const label =
+    h.kind === "stake"
+      ? `Staked SOL (stake account ${shortAddr(h.accounts[0], 4)})`
+      : isName
+        ? `${h.name}.sol (Solana name)`
+        : `${h.name}${h.symbol && h.kind !== "sol" && !h.name.includes(`(${h.symbol})`) ? ` (${h.symbol})` : ""}`;
   const groupLabel = h.group === "value" ? "Has real value" : "Hard to sell";
   return (
     <>

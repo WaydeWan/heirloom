@@ -42,7 +42,7 @@ export async function POST(req: Request) {
   }
 
   const ip = clientIp(req);
-  const rl = rateLimit(`scan:${ip}`, 8, 10 * 60_000);
+  const rl = rateLimit(`scan:${ip}`, 20, 10 * 60_000);
   if (!rl.ok) {
     return jsonError(429, `Too many lookups from your connection. Please wait ${Math.ceil(rl.retryAfterSec / 60)} minute(s) and try again.`, {
       "retry-after": String(rl.retryAfterSec),

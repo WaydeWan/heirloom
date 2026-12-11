@@ -19,8 +19,9 @@ export function isSolName(s: string): boolean {
 
 const hits = new Map<string, number[]>();
 
-/** Sliding-window limiter: at most `max` calls per `windowMs` per key. */
+/** Sliding-window limiter: at most `max` calls per `windowMs` per key. Not applied in local development. */
 export function rateLimit(key: string, max: number, windowMs: number): { ok: boolean; retryAfterSec: number } {
+  if (process.env.NODE_ENV !== "production") return { ok: true, retryAfterSec: 0 };
   const now = Date.now();
   const list = (hits.get(key) ?? []).filter((t) => now - t < windowMs);
   if (list.length >= max) {
