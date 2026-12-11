@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { AddressForm } from "@/components/AddressForm";
 
 export default function Home() {
@@ -25,6 +26,12 @@ export default function Home() {
               asks for them, even someone offering help, can take everything in the wallet.
             </p>
           </div>
+          <Link href="/letter" className="block rounded-xl border border-accent/30 bg-accent-soft p-5 hover:shadow-sm">
+            <span className="font-serif text-lg font-semibold text-accent">Planning ahead for your own wallet?</span>
+            <span className="mt-1 block text-[15px] leading-relaxed text-ink">
+              Print a one-page letter for your family: what your wallet holds, what is easy to miss, and what to do. No vault and no keys. →
+            </span>
+          </Link>
           <ol className="space-y-4 rounded-xl border border-line bg-card p-5 text-[15px] leading-relaxed">
             <li>
               <span className="font-serif text-lg font-semibold">1. A complete list.</span> SOL, tokens, staked SOL, collectibles, and the small deposits
