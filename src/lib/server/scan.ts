@@ -626,6 +626,7 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
         changes: [],
         changesIncomplete: true,
         image: a.content?.links?.image ?? null,
+        _description: a.content?.metadata?.description ?? null,
         nft: {
           collectionName: coll?.collection_metadata?.name ?? null,
           collectionAddress: coll?.group_value ?? null,
@@ -699,8 +700,13 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
           h.priceAtDate = solAtDatePrice;
           return;
         }
-        if (obviousSpam(h) || (h.quantityAtDate ?? 0) === 0) {
-          h.priceAtDate = { usd: null, source: "none", at: null, note: (h.quantityAtDate ?? 0) === 0 ? "Not held on that date." : "Not looked up (likely spam)." };
+        // Unknown (compressed collectibles): whether it was held then is not known, so there is nothing to value.
+        if (h.quantityAtDate === null) {
+          h.priceAtDate = { usd: null, source: "none", at: null, note: "Not looked up: whether it was held on that date is not known." };
+          return;
+        }
+        if (obviousSpam(h) || h.quantityAtDate === 0) {
+          h.priceAtDate = { usd: null, source: "none", at: null, note: h.quantityAtDate === 0 ? "Not held on that date." : "Not looked up (likely spam)." };
           return;
         }
         if (h.kind === "nft") {
@@ -855,7 +861,8 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
         h.priceNow.usd === null && ((h.mint !== null && priceLookupFailed.has(h.mint)) || (simpleFailed && Boolean(h.coingeckoId))),
       reserveUsd: t?.total_reserve_in_usd ? Number(t.total_reserve_in_usd) : null,
       lastTradeUnix: t?.last_trade_timestamp ? Number(t.last_trade_timestamp) : null,
-      arrivedAfterDate: history.complete && h.quantity > 0 && (h.quantityAtDate ?? 0) === 0 && h.kind !== "sol",
+      // Only when the quantity on the date is known to be zero: an unknown quantity (compressed collectibles) says nothing.
+      arrivedAfterDate: history.complete && h.quantity > 0 && h.quantityAtDate === 0 && h.kind !== "sol",
       frozen: Boolean(h.frozen),
       hasDelegate: Boolean(internal._hasDelegate),
       security: {
@@ -878,6 +885,7 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
               floorUsd: h.priceNow.usd,
             }
           : undefined,
+      description: internal._description ?? null,
       nowUnix,
     });
     h.group = out.group;
@@ -898,6 +906,7 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
     delete internal._hasDelegate;
     delete internal._extensions;
     delete internal._isNsfw;
+    delete internal._description;
   }
 
   // Sort: value, hard, spam; inside each, by value today.
@@ -911,6 +920,7 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
   };
   let unpriced = 0;
   let unpricedAtDate = 0;
+  let unpricedAtDateCollectibles = 0;
   for (const h of holdings) {
     const g = byGroup[h.group];
     g.count++;
@@ -924,7 +934,10 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
     g.atDate += h.valueAtDate ?? 0;
     if (h.valueNow === null && h.quantity > 0) unpriced++;
     // Held on the date (or of unknown quantity then) but without a price for that day: not in the total.
-    if (h.valueAtDate === null && (h.quantityAtDate === null || h.quantityAtDate > 0)) unpricedAtDate++;
+    if (h.valueAtDate === null && (h.quantityAtDate === null || h.quantityAtDate > 0)) {
+      unpricedAtDate++;
+      if (h.kind === "nft") unpricedAtDateCollectibles++;
+    }
   }
   const solHeld = holdings.find((h) => h.kind === "sol");
   const solUnpricedOnDate = solHeld !== undefined && (solHeld.quantityAtDate ?? 0) > 0 && solHeld.priceAtDate.usd === null;
@@ -936,7 +949,19 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
   if (dateLookupErrors > 0)
     caveats.push(`The price service did not answer for ${dateLookupErrors} price${dateLookupErrors === 1 ? "" : "s"} on the date of death; those items are left out of the total for that date. Run the lookup again to fill them in.`);
   if (dateLookupTimedOut) caveats.push("Some prices for the date of death were not looked up because the lookup ran out of time; those items are left out of the total for that date. Running the lookup again usually fills them in.");
-  if (unpricedAtDate > 0) caveats.push(`${unpricedAtDate} item${unpricedAtDate === 1 ? " has" : "s have"} no price for the date of death and ${unpricedAtDate === 1 ? "is" : "are"} left out of the total for that date.`);
+  if (unpricedAtDate > 0) {
+    const ofThem =
+      unpricedAtDateCollectibles === 0
+        ? ""
+        : unpricedAtDateCollectibles === unpricedAtDate
+          ? unpricedAtDate === 1
+            ? " (a collectible with no market price)"
+            : " (all collectibles with no market price)"
+          : ` (${unpricedAtDateCollectibles} of them collectibles with no market price)`;
+    caveats.push(
+      `${unpricedAtDate} item${unpricedAtDate === 1 ? " has" : "s have"} no price for the date of death${ofThem} and ${unpricedAtDate === 1 ? "is" : "are"} left out of the total for that date.`,
+    );
+  }
 
   const sources: ScanSource[] = [
     { name: "CoinGecko API: prices, price history, token security and liquidity", url: "https://www.coingecko.com/en/api", used: true },
@@ -1002,6 +1027,7 @@ type HoldingInternal = Holding & {
   _hasDelegate?: boolean;
   _extensions?: string[];
   _isNsfw?: boolean | null;
+  _description?: string | null;
 };
 
 function baseHolding(
@@ -1010,6 +1036,7 @@ function baseHolding(
     _hasDelegate?: boolean;
     _extensions?: string[];
     _isNsfw?: boolean | null;
+    _description?: string | null;
   },
 ): HoldingInternal {
   return {

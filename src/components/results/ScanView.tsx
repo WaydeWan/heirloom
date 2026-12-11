@@ -123,7 +123,11 @@ function Progress({ phases, address, date }: { phases: Phase[]; address: string;
   );
 }
 
+// Long lists show their first rows; the rest open with one click. "Has real value" always shows everything.
+const LIST_LIMIT: Record<Group, number> = { value: Infinity, hard: 10, spam: 6 };
+
 function Results({ r, isSample, sampleNote }: { r: ScanResult; isSample: boolean; sampleNote?: string }) {
+  const [expanded, setExpanded] = useState<Partial<Record<Group, boolean>>>({});
   const dodLabel = longDate(r.dateOfDeath);
   const checklist = useMemo(() => buildChecklist(r), [r]);
   const groups: Group[] = ["value", "hard", "spam"];
@@ -316,9 +320,18 @@ function Results({ r, isSample, sampleNote }: { r: ScanResult; isSample: boolean
                 <span className="text-right">Value today</span>
                 <span />
               </div>
-              {(g === "spam" ? list.slice(0, 200) : list).map((h: Holding) => (
+              {(expanded[g] ? list : list.slice(0, LIST_LIMIT[g])).map((h: Holding) => (
                 <HoldingRow key={h.key} h={h} epochEndsInHours={r.epoch?.endsInHours ?? null} dodLabel={dodLabel} />
               ))}
+              {!expanded[g] && list.length > LIST_LIMIT[g] && (
+                <button
+                  type="button"
+                  onClick={() => setExpanded((e) => ({ ...e, [g]: true }))}
+                  className="w-full border-t border-line px-4 py-3 text-left text-sm font-medium text-accent hover:bg-paper"
+                >
+                  Show all {list.length} ({list.length - LIST_LIMIT[g]} more{g === "spam" ? ", all to leave alone" : ""})
+                </button>
+              )}
             </div>
             <p className="mt-2 text-xs text-muted">Click any row to see why it is in this group and where each price came from.</p>
           </section>

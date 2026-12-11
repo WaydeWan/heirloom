@@ -88,6 +88,8 @@ export interface RiskFlag {
     | "permanent-delegate"
     | "transfer-hook"
     | "unverified-nft-collection"
+    | "description-has-bait"
+    | "description-disguised"
     | "thin-liquidity"
     | "no-recent-trades";
   /** Plain-language reason shown to the heir. */

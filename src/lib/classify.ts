@@ -1,7 +1,7 @@
 // Sorting holdings into three plain-language groups, with the reasons shown to the heir.
 // Pure functions: no network, so they are unit-tested and reused by the measurement script.
 
-import type { LookalikeResult } from "./lookalike";
+import { foldName, hasInvisibleChars, hasMixedScript, type LookalikeResult } from "./lookalike";
 import { CANONICAL_BY_SYMBOL } from "./solana/constants";
 import type { Group, RiskFlag } from "./types";
 
@@ -40,6 +40,8 @@ export interface ClassifyInput {
   };
   token2022Extensions?: string[];
   nft?: { collectionVerified: boolean; trackedByCoinGecko: boolean; compressed: boolean; floorUsd: number | null };
+  /** A collectible's description, when the data provider returns it (compressed collectibles via DAS). */
+  description?: string | null;
   /** Name-imitation signals (see lookalike.ts). */
   lookalike?: LookalikeResult & { duplicates: number };
   nowUnix: number;
@@ -54,6 +56,73 @@ export interface ClassifyOutput {
 const LINK_RE = /(https?:\/\/|www\.|\.(com|io|xyz|net|org|app|fi|gg|me|co|site|online|live|club|pro|top|vip|link|claims?|finance|exchange|cash|ltd|fun|world|ai|info|biz|cc|tk|ml|sbs|lol)\b|t\.me\/|\[.*\]\(.*\))/i;
 const BAIT_RE = /\b(claim|claimable|airdrop|reward|rewards|voucher|visit|free|gift|bonus|redeem|eligible|allocation|whitelist|winner|congrat|unclaimed|access pass|mint now|notice)\b/i;
 const BAIT_EMOJI_RE = /[✅✔🎁🎉💰💎🚀🔥⚡]/u;
+
+// Collectibles sent as bait carry the lure in their name or description, and their creators control
+// the "verified collection" flag themselves, so for collectibles the text is the evidence.
+// Web addresses: a broader list of endings than for tokens, because bait collectibles use cheap ones
+// ("saga.promo", "jup.red", "tensor.markets").
+const NFT_TLDS =
+  "com|net|org|io|xyz|app|fi|gg|me|co|site|online|live|club|pro|top|vip|link|claims?|finance|exchange|cash|ltd|fun|world|ai|info|biz|cc|tk|ml|sbs|lol|" +
+  "promo|expert|red|markets?|run|news|credit|network|space|store|shop|website|tech|digital|events?|gifts?|bonus|rewards?|drops?|money|trade|today|center|" +
+  "zone|land|life|plus|to|ly|so|sh|ws|us|tv|win|bid|guru|cloud|host|page|dev|tools|social|services|fund|swap|bet|casino|games?|wtf|ink|pw|su|cx|bz|" +
+  "click|work|best|buzz|icu|cyou|monster|rest|bar|sale|deals|team|vote|army|wallet|tokens?|crypto|nft|dao|community|foundation|global|group|media|one";
+const NFT_LINK_RE = new RegExp(String.raw`(https?:\/\/|www\.|t\.me\/|\b[a-z0-9][a-z0-9-]*\.(?:${NFT_TLDS})\b)`, "i");
+// In a name, bait words alone are enough. In a description they must come with a web address,
+// hidden text or a gift/money emoji, because genuine collections also talk about rewards and events.
+const NFT_NAME_BAIT_RE = /(claim|eligible|voucher|airdrop|giveaway|jackpot|lucky ?box|drop ?box|mystery ?box|unbox|reward|whitelist|redeem|free mint|\$gift|gift ?box|mint now)/i;
+const NFT_DESC_BAIT_RE =
+  /(claim|eligible|voucher|airdrop|giveaway|jackpot|lucky ?box|drop ?box|mystery ?box|unbox|reward|whitelist|redeem|free mint|congrat|winner|connect (?:your )?wallet|receive your|don'?t miss)/i;
+const NFT_BAIT_EMOJI_RE = /[✅✔🎁💰]/u;
+
+/** Make hidden or look-alike text readable for the checks: drop invisible characters, map look-alike letters and dots. */
+function readable(s: string): string {
+  let out = "";
+  for (const ch of s.normalize("NFKC")) {
+    if (hasInvisibleChars(ch) || ch === "\u200c" || ch === "\u200d") continue;
+    out += ch === "\u2024" || ch === "\uFE52" || ch === "\u3002" ? "." : (foldName(ch) || ch);
+  }
+  return out;
+}
+
+/** Flags from a collectible's name and description. Exported for tests. */
+export function collectibleTextFlags(name: string, description: string | null | undefined, existing: RiskFlag[]): RiskFlag[] {
+  const flags: RiskFlag[] = [];
+  const has = (c: RiskFlag["code"]) => existing.some((f) => f.code === c);
+  const n = readable(name);
+  if (!has("name-has-link") && NFT_LINK_RE.test(n)) {
+    flags.push({
+      code: "name-has-link",
+      text: "Its name contains a web address. Collectibles named after a website are a common trick to lure people to a fake site that empties their wallet.",
+      strength: "strong",
+    });
+  }
+  if (!has("name-has-bait-words") && (NFT_NAME_BAIT_RE.test(n) || NFT_BAIT_EMOJI_RE.test(name))) {
+    flags.push({
+      code: "name-has-bait-words",
+      text: "Its name uses bait such as \"reward\", \"giveaway\" or \"airdrop\". Collectibles like this are sent unasked to make people visit a site and approve a transaction.",
+      strength: "strong",
+    });
+  }
+  const raw = (description ?? "").trim();
+  if (!raw) return flags;
+  const d = readable(raw);
+  const disguised = hasInvisibleChars(raw) || hasMixedScript(raw);
+  if (disguised) {
+    flags.push({
+      code: "description-disguised",
+      text: "Its description hides invisible characters or look-alike letters from other alphabets inside the words, a trick to slip past scam filters.",
+      strength: "strong",
+    });
+  }
+  if (NFT_DESC_BAIT_RE.test(d) && (NFT_LINK_RE.test(d) || disguised || NFT_BAIT_EMOJI_RE.test(raw))) {
+    flags.push({
+      code: "description-has-bait",
+      text: "Its description offers something for free or invites you to connect your wallet somewhere. That is how wallet-draining scams start.",
+      strength: "strong",
+    });
+  }
+  return flags;
+}
 
 /** Flags that come from the name and symbol alone. Exported for tests. */
 /**
@@ -119,7 +188,10 @@ export function classify(input: ClassifyInput): ClassifyOutput {
   }
 
   const traded = input.hasMarket && input.reserveUsd !== null && input.reserveUsd >= 1000;
-  flags.push(...nameFlags(input.name, input.symbol, input.mint, input.listedOnCoinGecko, traded));
+  // Collectibles get their own name and description checks below (collectibleTextFlags), with word lists
+  // suited to them: a "Hackathon Winner" badge is not bait, a "$GIFT" pass with a web address is.
+  const fromName = nameFlags(input.name, input.symbol, input.mint, input.listedOnCoinGecko, traded);
+  flags.push(...(input.kind === "nft" ? fromName.filter((f) => f.code !== "name-has-link" && f.code !== "name-has-bait-words") : fromName));
 
   const la = input.lookalike;
   if (la && !input.listedOnCoinGecko) {
@@ -226,6 +298,7 @@ export function classify(input: ClassifyInput): ClassifyOutput {
       strength: "weak",
     });
   }
+  if (input.kind === "nft" && !input.nft?.trackedByCoinGecko) flags.push(...collectibleTextFlags(input.name, input.description, flags));
   if (input.nft && !input.nft.collectionVerified && !input.nft.trackedByCoinGecko) {
     flags.push({
       code: "unverified-nft-collection",
@@ -271,7 +344,9 @@ export function classify(input: ClassifyInput): ClassifyOutput {
     const reasons = [
       floor !== null
         ? `A collectible (NFT). Collectibles sell one at a time on marketplaces. Valued at the collection's floor price (the lowest current asking price), about ${usd(floor)}; a buyer may pay more or less.`
-        : "A collectible (NFT). CoinGecko does not track a price for its collection, so its value is unknown. It may still be worth something to collectors.",
+        : input.nft?.compressed
+          ? "A compressed collectible (NFT) that CoinGecko does not track, so its value is unknown. Compressed collectibles cost almost nothing to make and are often sent unasked as advertising; this one shows no clear sign of bait."
+          : "A collectible (NFT). CoinGecko does not track a price for its collection, so its value is unknown. It may still be worth something to collectors.",
       ...flags.map((f) => f.text),
     ];
     return { group: "hard", reasons, flags };

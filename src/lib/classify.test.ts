@@ -183,3 +183,62 @@ describe("sale estimates", () => {
     expect(reserveSaleUsd(10, 1_000_000)).toBeCloseTo(9.9999, 3);
   });
 });
+
+// Compressed collectibles as they arrive in real wallets (texts modelled on ones in the sample wallet,
+// with the scam domains replaced by example names on the same endings).
+describe("compressed collectibles", () => {
+  const cnft = (name: string, description: string | null): ClassifyInput =>
+    base({
+      kind: "nft",
+      name,
+      symbol: "NFT",
+      mint: "Asset11111111111111111111111111111111111111",
+      faceValueUsd: null,
+      saleUsd: null,
+      listedOnCoinGecko: false,
+      hasMarket: false,
+      reserveUsd: null,
+      lastTradeUnix: null,
+      description,
+      // Bait collections verify their own items, so "verified" proves nothing here.
+      nft: { collectionVerified: true, trackedByCoinGecko: false, compressed: true, floorUsd: null },
+    });
+
+  it("calls a collectible named after a website spam, even on a cheap ending", () => {
+    for (const name of ["EXAMPLE.RED PASS", "SAGA-EXAMPLE.PROMO PASS", "FAKE-TENSOR.MARKETS PASS"]) {
+      const out = classify(cnft(name, "This NFT is a pass to access the site."));
+      expect(out.group, name).toBe("spam");
+      expect(out.flags.some((f) => f.code === "name-has-link")).toBe(true);
+    }
+  });
+
+  it("sees through invisible characters and look-alike letters in the description", () => {
+    const zw = "D​o​n't miss your 1000 JUP v​o​ucher! C‌o​nnect your wallet at e​xample-weekly․com";
+    const hidden = classify(cnft("Jupdrop #4", zw));
+    expect(hidden.group).toBe("spam");
+    expect(hidden.flags.map((f) => f.code)).toEqual(expect.arrayContaining(["description-disguised", "description-has-bait"]));
+
+    const cyrillic = classify(cnft("Clouds #2400", "Yоu'rе еligiblе tо сlаim 500 TOKEN right nоw."));
+    expect(cyrillic.group).toBe("spam");
+  });
+
+  it("treats giveaway names as bait, but needs more than an emoji in a description", () => {
+    expect(classify(cnft("GIVEAWAY #1523", "A collection representing comfort.")).group).toBe("spam");
+    expect(classify(cnft("Compressed NFT #2251", "\u{1F680} Exclusive NFT that invites you to try the Solana Volume Bot.")).group).toBe("hard");
+    expect(classify(cnft("Lucky Pass", "\u{1F381} Claim your 1000 JUP reward now")).group).toBe("spam");
+  });
+
+  it("does not call a hackathon winner's badge spam", () => {
+    expect(classify(cnft("Hackathon Winner 2026", "Awarded to the winning team. See the project at https://example.org")).group).toBe("hard");
+  });
+
+  it("leaves a plain compressed collectible in 'hard to sell', and says what it likely is", () => {
+    const out = classify(cnft("Permit #152", "Permit Collection"));
+    expect(out.group).toBe("hard");
+    expect(out.reasons[0]).toMatch(/compressed collectible/i);
+  });
+
+  it("does not call an artwork spam just because its description links to the artist", () => {
+    expect(classify(cnft("Sunset #12", "A 1/1 study of light. More of my work at https://artist.example.com")).group).toBe("hard");
+  });
+});

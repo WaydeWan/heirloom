@@ -47,8 +47,9 @@ export default function About() {
         </li>
         <li>
           <strong>Spam or scam:</strong> tokens and collectibles with web links or bait words in their names, copies of well-known tokens, tokens CoinGecko
-          flags as honeypots, and unrequested copies of real tokens. A token that is merely worthless, with no sign of bait, goes to &quot;hard to sell&quot;
-          instead. Each item lists the reasons.
+          flags as honeypots, and unrequested copies of real tokens. For compressed collectibles the description is read too, for bait with a web
+          address and for invisible characters or look-alike letters hidden in the words. A token that is merely worthless, with no sign of bait, goes to
+          &quot;hard to sell&quot; instead. Each item lists the reasons.
         </li>
       </ul>
 
