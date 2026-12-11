@@ -1,13 +1,13 @@
 # Submission drafts: Long Tail, Consumer Apps track
 
 Drafts for the Superteam Earn form. The submitter fills in the form; nothing here is submitted automatically.
-Items marked **TBD** wait on the team (links, handles) or on final measurements.
+Items marked **TBD** wait on the team (video link) or on final checks.
 
 ## Link to your submission
-TBD: the live app URL.
+https://heirloom-estate-kappa.vercel.app
 
 ## 1. Public GitHub repository
-TBD: https://github.com/<account>/heirloom
+https://github.com/WaydeWan/heirloom
 
 ## 2. Demo video (up to 3 minutes)
 TBD: YouTube or Loom link, viewable by anyone with the link.
@@ -37,4 +37,5 @@ When someone dies holding crypto, their family is left with a long string of let
 Heirloom: paste a loved one's Solana wallet address and see what's in it, what it was worth on the date of death, what's spam to leave alone, and what to do next. No keys needed.
 
 Built for #LongTail with @coingecko_api data and @superteam.
-TBD: link to the app and the video.
+https://heirloom-estate-kappa.vercel.app
+TBD: video link.
