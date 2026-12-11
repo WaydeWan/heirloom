@@ -10,12 +10,7 @@ export interface ServerConfig {
   heliusKey: string | null;
 }
 
-const PUBLIC_MAINNET = "https://api.mainnet-beta.solana.com";
-
-function clean(v: string | undefined): string | null {
-  const t = (v ?? "").trim();
-  return t.length > 0 ? t : null;
-}
+import { PUBLIC_MAINNET, rpcSettings, tidyEnv as clean } from "./rpcEnv";
 
 let cached: ServerConfig | null = null;
 
@@ -23,22 +18,13 @@ export function serverConfig(): ServerConfig {
   if (cached) return cached;
   const cgKey = clean(process.env.COINGECKO_API_KEY);
   const tierRaw = (clean(process.env.COINGECKO_API_TIER) ?? "pro").toLowerCase();
-  const heliusKey = clean(process.env.HELIUS_API_KEY);
-  const customRpc = clean(process.env.SOLANA_RPC_URL);
-  let rpcUrl = PUBLIC_MAINNET;
-  let rpcLabel: ServerConfig["rpcLabel"] = "public";
-  if (heliusKey) {
-    rpcUrl = `https://mainnet.helius-rpc.com/?api-key=${encodeURIComponent(heliusKey)}`;
-    rpcLabel = "helius";
-  } else if (customRpc) {
-    rpcUrl = customRpc;
-    rpcLabel = "custom";
-  }
+  const rpc = rpcSettings({ HELIUS_API_KEY: process.env.HELIUS_API_KEY, SOLANA_RPC_URL: process.env.SOLANA_RPC_URL });
+  if (rpc.warning) console.error(rpc.warning);
   cached = {
     coingecko: { key: cgKey, tier: tierRaw === "demo" ? "demo" : "pro" },
-    rpcUrl,
-    rpcLabel,
-    heliusKey,
+    rpcUrl: rpc.rpcUrl,
+    rpcLabel: rpc.rpcLabel,
+    heliusKey: rpc.heliusKey,
   };
   return cached;
 }

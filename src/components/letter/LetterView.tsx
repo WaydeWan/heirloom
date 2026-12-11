@@ -47,6 +47,10 @@ export function LetterView({ initialAddress }: { initialAddress: string }) {
         Most families find out about a crypto wallet only after a death, with no idea what is in it or what to do. Print a one-page letter that lists what
         your Solana wallet holds, what is easy to miss, and what your family should do. No vault to set up, nothing locked away, and no keys involved.
       </p>
+      <p className="mt-3 text-sm leading-relaxed text-muted">
+        It is not a will: it does not decide who inherits anything, it helps whoever does. Keep it with your will or your other important papers, and tell
+        the person who will handle your affairs where it is.
+      </p>
       <form
         className="mt-8 space-y-4 rounded-xl border border-line bg-card p-6 shadow-sm"
         onSubmit={(e) => {
@@ -135,7 +139,8 @@ function Letter({ address, onReset }: { address: string; onReset: () => void }) 
         <div className="text-xs tracking-wider uppercase">For my family</div>
         <h1 className="mt-1 font-serif text-3xl font-semibold">If something happens to me: my Solana wallet</h1>
         <p className="mt-2">
-          Prepared on {today} with Heirloom. This letter is a map, not a key: it cannot be used to move anything. The wallet&apos;s public address is:
+          Prepared on {today} with Heirloom. This letter is a map, not a key: it cannot be used to move anything. It is not a will either: it does not decide who
+          inherits. The wallet&apos;s public address is:
         </p>
         <p className="mt-1 font-mono text-[13px] break-all">{r.address}</p>
       </header>
