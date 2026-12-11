@@ -14,7 +14,7 @@ export function HoldingRow({ h, epochEndsInHours, dodLabel }: { h: Holding; epoc
             <div className="truncate font-medium text-ink">{displayName(h)}</div>
             <div className="truncate text-sm text-muted">
               {kindLabel(h)}
-              {h.symbol && h.kind !== "sol" && h.kind !== "stake" ? ` · ${h.symbol}` : ""}
+              {h.symbol && h.kind !== "sol" && h.kind !== "stake" && !isSolName(h) ? ` · ${h.symbol}` : ""}
             </div>
           </div>
         </div>
@@ -126,7 +126,12 @@ function Detail({ label, children }: { label: string; children: React.ReactNode 
 
 export function displayName(h: Holding): string {
   if (h.kind === "stake") return "Staked SOL";
+  if (isSolName(h)) return `${h.name}.sol`;
   return h.name;
+}
+
+function isSolName(h: Holding): boolean {
+  return h.kind === "nft" && h.symbol.trim().toLowerCase() === ".sns";
 }
 
 export function kindLabel(h: Holding): string {
@@ -138,6 +143,7 @@ export function kindLabel(h: Holding): string {
     case "lst":
       return "Liquid staking token";
     case "nft":
+      if (isSolName(h)) return "Solana name (.sol)";
       return h.nft?.compressed ? "Collectible (compressed NFT)" : "Collectible (NFT)";
     default:
       return h.quantity === 0 ? "Token (no longer in the wallet)" : "Token";

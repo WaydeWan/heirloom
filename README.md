@@ -11,6 +11,14 @@ Built for the Long Tail hackathon (Superteam × CoinGecko), Consumer Apps track.
 
 > Heirloom never asks for a recovery phrase or a private key, and it warns the user if they paste one.
 
+![Home](docs/screenshots/1-home.png)
+
+| Results | Reasons and sources | Printable report |
+|---|---|---|
+| ![Results](docs/screenshots/2-results.png) | ![Groups](docs/screenshots/3-groups.png) | ![Report](docs/screenshots/4-report.png) |
+
+Screenshots use the sample wallet: the public treasury of a Solana DAO, not a person's wallet, with an example date.
+
 ## What it does
 
 1. **A complete inventory.** SOL, SPL and Token-2022 tokens, native stake accounts (with validator, activation state, lockups and who can withdraw), liquid staking tokens, NFTs (compressed NFTs too, when a DAS provider is configured), and empty token accounts whose SOL deposit can be reclaimed.
