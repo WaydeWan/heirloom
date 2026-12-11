@@ -1,0 +1,90 @@
+@import "tailwindcss";
+
+@theme {
+  --color-paper: #faf7f2;
+  --color-card: #ffffff;
+  --color-ink: #1d2a33;
+  --color-muted: #5b6770;
+  --color-line: #e4ddd1;
+  --color-accent: #2f5d73;
+  --color-accent-soft: #e5eef2;
+  --color-value: #2f6b57;
+  --color-value-soft: #e7f1eb;
+  --color-hard: #8a5d0f;
+  --color-hard-soft: #f6eddb;
+  --color-spam: #a33a32;
+  --color-spam-soft: #f8e6e3;
+  --font-serif: var(--font-newsreader), "Iowan Old Style", Georgia, serif;
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+html {
+  background: var(--color-paper);
+}
+
+body {
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+:focus-visible {
+  outline: 3px solid var(--color-accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+details > summary {
+  cursor: pointer;
+  list-style: none;
+}
+details > summary::-webkit-details-marker {
+  display: none;
+}
+
+/* Wallet adapter button, restyled to match the page */
+.wallet-adapter-button-trigger,
+.wallet-adapter-button {
+  background-color: var(--color-accent) !important;
+  font-family: var(--font-sans) !important;
+  font-weight: 500 !important;
+  border-radius: 0.5rem !important;
+  height: 44px !important;
+  font-size: 15px !important;
+}
+.wallet-adapter-modal-wrapper {
+  font-family: var(--font-sans) !important;
+}
+
+/* Printable report */
+@media print {
+  @page {
+    size: A4;
+    margin: 16mm 14mm;
+  }
+  html,
+  body {
+    background: #fff !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-break {
+    break-before: page;
+  }
+  .avoid-break {
+    break-inside: avoid;
+  }
+  a {
+    color: inherit !important;
+    text-decoration: none !important;
+  }
+  table {
+    font-size: 9.5pt;
+  }
+}

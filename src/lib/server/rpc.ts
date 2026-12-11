@@ -1,0 +1,271 @@
+import "server-only";
+import { serverConfig, redact } from "./env";
+import { fetchJson, limiter } from "./http";
+
+// Minimal JSON-RPC client for Solana. Runs on the server only, so an RPC key in the URL
+// never reaches the browser.
+
+interface RpcResponse<T> {
+  jsonrpc: "2.0";
+  id: number;
+  result?: T;
+  error?: { code: number; message: string };
+}
+
+let idCounter = 1;
+const publicLimit = limiter(3);
+const paidLimit = limiter(10);
+
+/**
+ * Spacing between request starts. The public mainnet RPC answers bursts with 429s (and the
+ * retries then cost far more time than steady pacing), so requests to it are spaced out.
+ */
+function pacer(perSecond: number) {
+  let next = 0;
+  return async function wait() {
+    const now = Date.now();
+    const slot = Math.max(now, next);
+    next = slot + 1000 / perSecond;
+    if (slot > now) await new Promise((r) => setTimeout(r, slot - now));
+  };
+}
+const publicPace = pacer(4);
+const paidPace = pacer(9);
+
+export class RpcError extends Error {
+  constructor(
+    public code: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export async function rpc<T>(
+  method: string,
+  params: unknown[] | Record<string, unknown> = [],
+  opts: { url?: string; timeoutMs?: number } = {},
+): Promise<T> {
+  const cfg = serverConfig();
+  const url = opts.url ?? cfg.rpcUrl;
+  const paid = url === cfg.rpcUrl && cfg.rpcLabel !== "public";
+  const limit = paid ? paidLimit : publicLimit;
+  return limit(async () => {
+    await (paid ? paidPace : publicPace)();
+    const body = JSON.stringify({ jsonrpc: "2.0", id: idCounter++, method, params });
+    const t0 = Date.now();
+    const res = await fetchJson<RpcResponse<T>>(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body,
+      timeoutMs: opts.timeoutMs ?? 30000,
+      retries: 4,
+    });
+    // Development aid: method name and timing only (never the URL, which can hold an API key).
+    if (process.env.HEIRLOOM_DEBUG_RPC === "1") console.error(`[rpc] ${method} ${Date.now() - t0} ms`);
+    if (res.error) throw new RpcError(res.error.code, redact(`${method}: ${res.error.message}`));
+    return res.result as T;
+  });
+}
+
+// ---------- typed wrappers ----------
+
+export interface ParsedTokenAccount {
+  pubkey: string;
+  account: {
+    lamports: number;
+    owner: string; // token program
+    data: {
+      program: string;
+      parsed: {
+        type: string;
+        info: {
+          mint: string;
+          owner: string;
+          state: "initialized" | "frozen" | "uninitialized";
+          isNative?: boolean;
+          tokenAmount: { amount: string; decimals: number; uiAmount: number | null; uiAmountString: string };
+          closeAuthority?: string;
+          delegate?: string;
+          extensions?: Array<{ extension: string; state?: Record<string, unknown> }>;
+        };
+      };
+    };
+  };
+}
+
+export async function getTokenAccounts(owner: string, programId: string): Promise<ParsedTokenAccount[]> {
+  const res = await rpc<{ value: ParsedTokenAccount[] }>("getTokenAccountsByOwner", [
+    owner,
+    { programId },
+    { encoding: "jsonParsed", commitment: "confirmed" },
+  ]);
+  return res.value;
+}
+
+export async function getBalanceLamports(address: string): Promise<number> {
+  const res = await rpc<{ value: number }>("getBalance", [address, { commitment: "confirmed" }]);
+  return res.value;
+}
+
+export interface ParsedStakeAccount {
+  pubkey: string;
+  account: {
+    lamports: number;
+    data: {
+      parsed: {
+        type: "initialized" | "delegated" | "uninitialized" | "rewardsPool";
+        info: {
+          meta: {
+            rentExemptReserve: string;
+            authorized: { staker: string; withdrawer: string };
+            lockup: { unixTimestamp: number; epoch: number; custodian: string };
+          };
+          stake?: {
+            delegation: {
+              voter: string;
+              stake: string;
+              activationEpoch: string;
+              deactivationEpoch: string;
+            };
+            creditsObserved: number;
+          };
+        };
+      };
+    };
+  };
+}
+
+/** Stake accounts where `authority` is the staker (offset 12) or the withdrawer (offset 44). */
+export async function getStakeAccounts(authority: string): Promise<ParsedStakeAccount[]> {
+  const query = (offset: number) =>
+    rpc<ParsedStakeAccount[]>(
+      "getProgramAccounts",
+      [
+        "Stake11111111111111111111111111111111111111",
+        { encoding: "jsonParsed", commitment: "confirmed", filters: [{ memcmp: { offset, bytes: authority } }] },
+      ],
+      { timeoutMs: 45000 },
+    );
+  const [asStaker, asWithdrawer] = await Promise.all([query(12), query(44)]);
+  const seen = new Map<string, ParsedStakeAccount>();
+  for (const a of [...asStaker, ...asWithdrawer]) seen.set(a.pubkey, a);
+  return [...seen.values()];
+}
+
+export interface EpochInfo {
+  epoch: number;
+  slotIndex: number;
+  slotsInEpoch: number;
+  absoluteSlot: number;
+}
+
+export async function getEpochInfo(): Promise<EpochInfo> {
+  return rpc<EpochInfo>("getEpochInfo", [{ commitment: "confirmed" }]);
+}
+
+export async function getAverageSlotSeconds(): Promise<number | null> {
+  try {
+    const samples = await rpc<Array<{ numSlots: number; samplePeriodSecs: number }>>("getRecentPerformanceSamples", [20]);
+    const slots = samples.reduce((s, x) => s + x.numSlots, 0);
+    const secs = samples.reduce((s, x) => s + x.samplePeriodSecs, 0);
+    return slots > 0 ? secs / slots : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function getMultipleAccountsBase64(addresses: string[]): Promise<Array<{ data: [string, string]; owner: string; lamports: number } | null>> {
+  const out: Array<{ data: [string, string]; owner: string; lamports: number } | null> = [];
+  for (let i = 0; i < addresses.length; i += 100) {
+    const chunk = addresses.slice(i, i + 100);
+    const res = await rpc<{ value: Array<{ data: [string, string]; owner: string; lamports: number } | null> }>("getMultipleAccounts", [
+      chunk,
+      { encoding: "base64", commitment: "confirmed" },
+    ]);
+    out.push(...res.value);
+  }
+  return out;
+}
+
+export interface ParsedMintInfo {
+  decimals: number;
+  supply: string;
+  mintAuthority: string | null;
+  freezeAuthority: string | null;
+  extensions?: Array<{ extension: string; state?: Record<string, unknown> }>;
+}
+
+/** Mint accounts (jsonParsed). Returns null for accounts that are missing or not mints. */
+export async function getMints(mints: string[]): Promise<Map<string, { program: string; info: ParsedMintInfo }>> {
+  const out = new Map<string, { program: string; info: ParsedMintInfo }>();
+  for (let i = 0; i < mints.length; i += 100) {
+    const chunk = mints.slice(i, i + 100);
+    const res = await rpc<{
+      value: Array<{ owner: string; data: { program?: string; parsed?: { type: string; info: ParsedMintInfo } } } | null>;
+    }>("getMultipleAccounts", [chunk, { encoding: "jsonParsed", commitment: "confirmed" }]);
+    res.value.forEach((acct, j) => {
+      const parsed = acct?.data?.parsed;
+      if (parsed && parsed.type === "mint") out.set(chunk[j], { program: acct!.owner, info: parsed.info });
+    });
+  }
+  return out;
+}
+
+export interface SignatureInfo {
+  signature: string;
+  slot: number;
+  err: unknown;
+  blockTime: number | null;
+}
+
+/**
+ * Signatures for an address newer than `sinceUnix` (exclusive), newest first.
+ * Stops paging once it reaches older transactions or `max` results.
+ */
+export async function getSignaturesSince(
+  address: string,
+  sinceUnix: number,
+  max: number,
+): Promise<{ items: SignatureInfo[]; complete: boolean }> {
+  const items: SignatureInfo[] = [];
+  let before: string | undefined;
+  const pageSize = Math.min(1000, Math.max(10, max));
+  for (;;) {
+    const page = await rpc<SignatureInfo[]>("getSignaturesForAddress", [
+      address,
+      { limit: pageSize, commitment: "confirmed", ...(before ? { before } : {}) },
+    ]);
+    for (const s of page) {
+      if (s.blockTime !== null && s.blockTime <= sinceUnix) return { items, complete: true };
+      items.push(s);
+      if (items.length >= max) return { items, complete: false };
+    }
+    if (page.length < pageSize) return { items, complete: true };
+    before = page[page.length - 1].signature;
+  }
+}
+
+export interface ParsedTransaction {
+  blockTime: number | null;
+  meta: {
+    err: unknown;
+    fee: number;
+    preBalances: number[];
+    postBalances: number[];
+    preTokenBalances?: Array<{ accountIndex: number; mint: string; owner?: string; uiTokenAmount: { amount: string; decimals: number } }>;
+    postTokenBalances?: Array<{ accountIndex: number; mint: string; owner?: string; uiTokenAmount: { amount: string; decimals: number } }>;
+  } | null;
+  transaction: {
+    message: {
+      accountKeys: Array<{ pubkey: string; signer: boolean; writable: boolean }>;
+    };
+  };
+}
+
+export async function getParsedTransaction(signature: string): Promise<ParsedTransaction | null> {
+  return rpc<ParsedTransaction | null>("getTransaction", [
+    signature,
+    { encoding: "jsonParsed", commitment: "confirmed", maxSupportedTransactionVersion: 0 },
+  ]);
+}

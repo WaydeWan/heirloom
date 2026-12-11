@@ -1,0 +1,335 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Attribution } from "@/components/Attribution";
+import { buildChecklist } from "@/lib/checklist";
+import { loadCached, runScan, saveCached } from "@/lib/client/scanClient";
+import { toCsv } from "@/lib/csv";
+import { longDate } from "@/lib/dates";
+import { qty, shortAddr, usd } from "@/lib/format";
+import { SAMPLES } from "@/lib/samples";
+import type { Group, Holding, ScanResult } from "@/lib/types";
+import { HoldingRow } from "./HoldingRow";
+
+const GROUP_META: Record<Group, { title: string; blurb: string; tone: string; soft: string; border: string }> = {
+  value: {
+    title: "Has real value",
+    blurb: "Widely traded. These can be sold or moved at about the value shown.",
+    tone: "text-value",
+    soft: "bg-value-soft",
+    border: "border-value/30",
+  },
+  hard: {
+    title: "Hard to sell",
+    blurb: "There is a price, but few buyers, or no market at all. The realistic sale value can be much lower than the listed value.",
+    tone: "text-hard",
+    soft: "bg-hard-soft",
+    border: "border-hard/30",
+  },
+  spam: {
+    title: "Spam or scam: don't touch",
+    blurb: "Unrequested tokens and collectibles. Don't visit any website they mention and don't \"claim\" anything. Holding them is harmless.",
+    tone: "text-spam",
+    soft: "bg-spam-soft",
+    border: "border-spam/30",
+  },
+};
+
+type Phase = { step: string; detail?: string };
+
+export function ScanView({ address, date, isSample }: { address: string; date: string; isSample: boolean }) {
+  const [phases, setPhases] = useState<Phase[]>([]);
+  const [result, setResult] = useState<ScanResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const started = useRef(false);
+  const sample = SAMPLES.find((s) => s.address === address);
+
+  useEffect(() => {
+    if (started.current) return;
+    started.current = true;
+    const cached = loadCached(address, date);
+    if (cached) {
+      setResult(cached);
+      return;
+    }
+    // One request per page view. (React's development mode mounts effects twice; the ref above
+    // stops the second run, so the request must not be aborted on that first unmount.)
+    runScan(address, date, (ev) => {
+      if (ev.type === "progress") setPhases((p) => [...p, { step: ev.step, detail: ev.detail }]);
+      if (ev.type === "error") setError(ev.message);
+      if (ev.type === "result") {
+        saveCached(address, date, ev.result);
+        setResult(ev.result);
+      }
+    }).catch(() => setError("We couldn't reach Heirloom's server. Check your connection and try again."));
+  }, [address, date]);
+
+  if (error) {
+    return (
+      <div className="mx-auto max-w-3xl px-5 py-16">
+        <h1 className="font-serif text-3xl font-semibold">We couldn&apos;t finish the lookup</h1>
+        <p className="mt-4 text-lg text-muted">{error}</p>
+        <Link href="/" className="mt-8 inline-block rounded-lg bg-accent px-5 py-3 text-white">
+          Back to the start
+        </Link>
+      </div>
+    );
+  }
+
+  if (!result) return <Progress phases={phases} address={address} date={date} />;
+  return <Results r={result} isSample={isSample || Boolean(sample)} sampleNote={sample?.note} />;
+}
+
+function Progress({ phases, address, date }: { phases: Phase[]; address: string; date: string }) {
+  const steps = [
+    "Reading the wallet on the Solana blockchain",
+    "Reading token names and collectibles",
+    `Checking what changed after ${longDate(date)}`,
+    "Getting today's prices from CoinGecko",
+    "Checking for spam and scam tokens",
+    `Looking up prices on ${longDate(date)}`,
+  ];
+  // Steps arrive in order; count only the known ones (a ".sol" lookup adds an extra first event).
+  const doneCount = steps.filter((s) => phases.some((p) => p.step === s)).length;
+  return (
+    <div className="mx-auto max-w-2xl px-5 py-16" aria-live="polite">
+      <h1 className="font-serif text-3xl font-semibold">Looking through the wallet…</h1>
+      <p className="mt-2 text-muted">
+        Wallet <span className="font-mono">{shortAddr(address, 6)}</span>. This usually takes 10 to 40 seconds. Nothing is changed in the wallet; Heirloom
+        only reads public information.
+      </p>
+      <ol className="mt-8 space-y-3">
+        {steps.map((s, i) => {
+          const state = i < doneCount - 1 ? "done" : i === doneCount - 1 ? "active" : "todo";
+          return (
+            <li key={s} className="flex items-center gap-3 text-[15px]">
+              <span
+                className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs ${
+                  state === "done" ? "bg-value text-white" : state === "active" ? "animate-pulse bg-accent text-white" : "border border-line text-muted"
+                }`}
+                aria-hidden
+              >
+                {state === "done" ? "✓" : i + 1}
+              </span>
+              <span className={state === "todo" ? "text-muted" : "text-ink"}>{s}</span>
+            </li>
+          );
+        })}
+      </ol>
+    </div>
+  );
+}
+
+function Results({ r, isSample, sampleNote }: { r: ScanResult; isSample: boolean; sampleNote?: string }) {
+  const dodLabel = longDate(r.dateOfDeath);
+  const checklist = useMemo(() => buildChecklist(r), [r]);
+  const groups: Group[] = ["value", "hard", "spam"];
+  const byGroup = (g: Group) => r.holdings.filter((h) => h.group === g);
+  const stakes = r.holdings.filter((h) => h.kind === "stake");
+  const signed = r.ownerActivityAfterDate?.signedByOwner ?? 0;
+  const closable = r.emptyAccounts.filter((e) => e.closable);
+  const reportHref = `/report?address=${encodeURIComponent(r.address)}&date=${r.dateOfDeath}`;
+
+  function downloadCsv() {
+    const blob = new Blob([toCsv(r)], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `heirloom-${r.address.slice(0, 6)}-${r.dateOfDeath}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  return (
+    <div className="mx-auto max-w-5xl px-5 pt-8">
+      {isSample && (
+        <div className="mb-6 rounded-lg border border-accent/30 bg-accent-soft px-4 py-3 text-sm text-ink">
+          <strong>Sample wallet.</strong> {sampleNote ?? "A public organisation's address, used to show how Heirloom works."} The date is an example, not a
+          real date of death.
+        </div>
+      )}
+
+      <section className="flex flex-wrap items-end justify-between gap-6">
+        <div>
+          <p className="text-sm text-muted">
+            Wallet{" "}
+            <span className="font-mono text-ink" title={r.address}>
+              {r.inputName ? `${r.inputName} (${shortAddr(r.address, 5)})` : shortAddr(r.address, 6)}
+            </span>
+          </p>
+          <h1 className="mt-1 font-serif text-3xl font-semibold tracking-tight md:text-4xl">What this wallet holds</h1>
+        </div>
+        <div className="no-print flex flex-wrap gap-3">
+          <Link href={reportHref} className="rounded-lg bg-accent px-5 py-2.5 text-[15px] font-medium text-white shadow-sm hover:bg-accent/90">
+            Printable report
+          </Link>
+          <button onClick={downloadCsv} className="rounded-lg border border-line bg-card px-5 py-2.5 text-[15px] text-ink shadow-sm hover:border-accent">
+            Download spreadsheet
+          </button>
+        </div>
+      </section>
+
+      <section className="mt-6 grid gap-4 md:grid-cols-2">
+        <BigNumber label={`Worth on ${dodLabel}`} value={r.totals.valueAtDate} note="Value as of the date of death (end of day, UTC), excluding spam." />
+        <BigNumber label="Worth today" value={r.totals.valueNow} note="Today's prices, using realistic sale values for hard-to-sell items, excluding spam." />
+      </section>
+
+      <section className="mt-4 grid gap-3 sm:grid-cols-3">
+        {groups.map((g) => {
+          const m = GROUP_META[g];
+          const t = r.totals.byGroup[g];
+          return (
+            <a key={g} href={`#group-${g}`} className={`rounded-xl border ${m.border} ${m.soft} px-4 py-3 hover:shadow-sm`}>
+              <div className={`text-sm font-semibold ${m.tone}`}>{m.title}</div>
+              <div className="num mt-1 text-[15px] text-ink">
+                {t.count} item{t.count === 1 ? "" : "s"}
+                {g !== "spam" ? ` · ${usd(t.atDate, { cents: false })} on the date` : ""}
+              </div>
+            </a>
+          );
+        })}
+      </section>
+
+      {r.pricesIncomplete && (
+        <section className="mt-6">
+          <Alert tone="spam" title="Some prices could not be loaded">
+            The price service did not answer for every item, so some values are missing and the totals are too low.{" "}
+            <button onClick={() => window.location.reload()} className="font-medium underline underline-offset-2">
+              Run the lookup again
+            </button>{" "}
+            in a minute.
+          </Alert>
+        </section>
+      )}
+
+      {(signed > 0 || stakes.length > 0 || closable.length > 0) && (
+        <section className="mt-6 space-y-3">
+          {signed > 0 && (
+            <Alert tone="spam" title={`This wallet was used after ${dodLabel}`}>
+              {signed} transaction{signed === 1 ? " was" : "s were"} signed with this wallet&apos;s key after the date of death. If the family or executor
+              did not do this, someone else may have the recovery phrase. Tell the estate&apos;s lawyer straight away.
+            </Alert>
+          )}
+          {stakes.length > 0 && (
+            <Alert tone="accent" title={`${qty(stakes.reduce((s, h) => s + h.quantity, 0))} SOL is staked`}>
+              Staked SOL is easy to miss: many wallet apps show it separately, and it has to be unstaked before it can be moved. See the next steps below.
+            </Alert>
+          )}
+          {closable.length > 0 && (
+            <Alert tone="value" title={`${r.totals.reclaimableRentSol.toFixed(4)} SOL can be reclaimed from ${closable.length} empty account${closable.length === 1 ? "" : "s"}`}>
+              Each token account holds a small SOL deposit. Closing empty ones returns it.{" "}
+              <Link href={`/cleanup?address=${r.address}`} className="underline underline-offset-2">
+                See the optional clean-up
+              </Link>
+              .
+            </Alert>
+          )}
+        </section>
+      )}
+
+      {groups.map((g) => {
+        const list = byGroup(g);
+        if (list.length === 0) return null;
+        const m = GROUP_META[g];
+        return (
+          <section key={g} id={`group-${g}`} className="mt-10 scroll-mt-6">
+            <h2 className={`font-serif text-2xl font-semibold ${m.tone}`}>{m.title}</h2>
+            <p className="mt-1 text-[15px] text-muted">{m.blurb}</p>
+            <div className="mt-4 overflow-hidden rounded-xl border border-line bg-card shadow-sm">
+              <div className="hidden grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_1.25rem] gap-x-4 border-b border-line bg-paper/60 px-4 py-2 text-xs font-medium tracking-wide text-muted uppercase sm:grid">
+                <span>Item</span>
+                <span className="text-right">Quantity today</span>
+                <span className="text-right">Value on {dodLabel}</span>
+                <span className="text-right">Value today</span>
+                <span />
+              </div>
+              {(g === "spam" ? list.slice(0, 200) : list).map((h: Holding) => (
+                <HoldingRow key={h.key} h={h} epochEndsInHours={r.epoch?.endsInHours ?? null} dodLabel={dodLabel} />
+              ))}
+            </div>
+            <p className="mt-2 text-xs text-muted">Click any row to see why it is in this group and where each price came from.</p>
+          </section>
+        );
+      })}
+
+      {r.emptyAccounts.length > 0 && (
+        <section className="mt-10">
+          <h2 className="font-serif text-2xl font-semibold text-ink">Deposits you can get back</h2>
+          <p className="mt-1 text-[15px] text-muted">
+            {r.emptyAccounts.length} empty token account{r.emptyAccounts.length === 1 ? "" : "s"}. Closing{" "}
+            {closable.length === r.emptyAccounts.length ? "them" : `${closable.length} of them`} returns {r.totals.reclaimableRentSol.toFixed(4)} SOL
+            to the wallet.
+          </p>
+        </section>
+      )}
+
+      <section className="mt-12 rounded-xl border border-line bg-card p-6 shadow-sm">
+        <h2 className="font-serif text-2xl font-semibold">What to do next</h2>
+        <ol className="mt-4 space-y-4">
+          {checklist.map((c, i) => (
+            <li key={c.id} className="flex gap-4">
+              <span className="num mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-accent-soft text-sm font-semibold text-accent">
+                {i + 1}
+              </span>
+              <div>
+                <div className="font-medium text-ink">{c.title}</div>
+                <p className="mt-0.5 text-[15px] leading-relaxed text-ink/85">{c.body}</p>
+              </div>
+            </li>
+          ))}
+        </ol>
+      </section>
+
+      <section className="mt-10 grid gap-6 text-sm text-muted md:grid-cols-2">
+        <div>
+          <h3 className="font-medium text-ink">How these numbers were made</h3>
+          <ul className="mt-2 list-disc space-y-1 pl-5">
+            <li>Quantities on {dodLabel} are rebuilt from the wallet&apos;s transactions after that date.</li>
+            <li>Prices on the date are the last CoinGecko price before midnight UTC at the end of that day.</li>
+            {r.caveats.map((c) => (
+              <li key={c}>{c}</li>
+            ))}
+          </ul>
+        </div>
+        <div>
+          <h3 className="font-medium text-ink">Data sources</h3>
+          <ul className="mt-2 space-y-1">
+            {r.sources.map((s) => (
+              <li key={s.name}>
+                <a className="underline decoration-line underline-offset-2" href={s.url} target="_blank" rel="noreferrer">
+                  {s.name}
+                </a>
+              </li>
+            ))}
+          </ul>
+          <div className="mt-3">
+            <Attribution compact />
+          </div>
+          <p className="mt-2 text-xs">Generated {new Date(r.generatedAt).toUTCString()}.</p>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function BigNumber({ label, value, note }: { label: string; value: number; note: string }) {
+  return (
+    <div className="rounded-xl border border-line bg-card px-6 py-5 shadow-sm">
+      <div className="text-sm text-muted">{label}</div>
+      <div className="num mt-1 font-serif text-4xl font-semibold tracking-tight text-ink">{usd(value, { cents: value < 100 })}</div>
+      <div className="mt-1 text-xs text-muted">{note}</div>
+    </div>
+  );
+}
+
+function Alert({ tone, title, children }: { tone: "spam" | "accent" | "value"; title: string; children: React.ReactNode }) {
+  const cls = tone === "spam" ? "border-spam/30 bg-spam-soft" : tone === "value" ? "border-value/30 bg-value-soft" : "border-accent/30 bg-accent-soft";
+  const tcls = tone === "spam" ? "text-spam" : tone === "value" ? "text-value" : "text-accent";
+  return (
+    <div className={`rounded-xl border ${cls} px-5 py-4`} role={tone === "spam" ? "alert" : undefined}>
+      <div className={`font-semibold ${tcls}`}>{title}</div>
+      <p className="mt-1 text-[15px] leading-relaxed text-ink">{children}</p>
+    </div>
+  );
+}

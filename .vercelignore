@@ -1,0 +1,9 @@
+# Never upload local secrets or scratch files to Vercel.
+.env
+.env.*
+!.env.example
+review/
+recordings/
+video/
+.claude/
+*.log

@@ -1,0 +1,34 @@
+# dependencies and build output
+node_modules/
+.next/
+out/
+dist/
+build/
+coverage/
+*.tsbuildinfo
+.vercel/
+
+# secrets: keep only the example file
+.env
+.env.*
+!.env.example
+
+# keystores (never used here, ignored just in case)
+*.keystore
+*.jks
+id.json
+*-keypair.json
+
+# local review briefs and recording scratch files
+review/
+recordings/
+video/tmp/
+video/out/
+
+# misc
+*.log
+.DS_Store
+Thumbs.db
+
+# local tool config
+.claude/

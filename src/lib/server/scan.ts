@@ -1,0 +1,895 @@
+import "server-only";
+import { PublicKey } from "@solana/web3.js";
+import { classify, poolImpactSaleUsd, reserveSaleUsd, nameFlags } from "../classify";
+import { checkDateOfDeath, isoDay, longDate } from "../dates";
+import { pickAtOrBefore } from "../pricing";
+import { LAMPORTS_PER_SOL, LST_MINTS, METADATA_PROGRAM, SOL_COINGECKO_ID, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL_MINT } from "../solana/constants";
+import { base64ToBytes, parseMetadata, type ParsedMetadata } from "../solana/metaplex";
+import { lockedUntil, stakeState, type RawStake } from "../solana/stake";
+import type { Change, EmptyAccount, Group, Holding, PricePoint, ScanEvent, ScanResult, ScanSource } from "../types";
+import { buildIndex, checkLookalike, foldName, type LookalikeIndex } from "../lookalike";
+import {
+  cgMode,
+  CgError,
+  coinChartRange,
+  coinsListSolana,
+  nftCollection,
+  nftFloorHistory,
+  nftListSolana,
+  onchainTokens,
+  poolOhlcvDay,
+  refusedFamilies,
+  simplePrice,
+  tokenInfo,
+  tokenOhlcvDay,
+  walletBalances,
+  walletTransfers,
+  type OnchainToken,
+  type TokenInfo,
+  type WalletBalance,
+} from "./coingecko";
+import { dasAvailable, getAssetsByOwner, type DasAsset } from "./das";
+import { serverConfig } from "./env";
+import { rebuildSince } from "./history";
+import { limiter } from "./http";
+import {
+  getAverageSlotSeconds,
+  getBalanceLamports,
+  getEpochInfo,
+  getMints,
+  getMultipleAccountsBase64,
+  getStakeAccounts,
+  getTokenAccounts,
+  type ParsedMintInfo,
+  type ParsedTokenAccount,
+} from "./rpc";
+
+export interface ScanInput {
+  address: string;
+  inputName?: string | null;
+  dateOfDeath: string;
+}
+
+const MAX_TOKEN_MINTS = 250;
+
+interface FungibleAgg {
+  mint: string;
+  program: "spl-token" | "token-2022";
+  accounts: string[];
+  raw: bigint;
+  decimals: number;
+  frozen: boolean;
+  hasDelegate: boolean;
+  isNft: boolean;
+}
+
+function toUi(raw: bigint, decimals: number): number {
+  if (decimals === 0) return Number(raw);
+  const s = raw.toString().padStart(decimals + 1, "0");
+  return Number(`${s.slice(0, -decimals)}.${s.slice(-decimals)}`);
+}
+
+function metadataPda(mint: string): string {
+  const [pda] = PublicKey.findProgramAddressSync(
+    [Buffer.from("metadata"), new PublicKey(METADATA_PROGRAM).toBuffer(), new PublicKey(mint).toBuffer()],
+    new PublicKey(METADATA_PROGRAM),
+  );
+  return pda.toBase58();
+}
+
+function short(a: string): string {
+  return `${a.slice(0, 4)}…${a.slice(-4)}`;
+}
+
+/** Runs the whole scan, yielding progress events and finally the result. */
+export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
+  const cfg = serverConfig();
+  const owner = input.address;
+  const dc = checkDateOfDeath(input.dateOfDeath);
+  if (!dc.ok || !dc.cutoffUnix) {
+    yield { type: "error", message: dc.error ?? "Invalid date." };
+    return;
+  }
+  const cutoffUnix = dc.cutoffUnix;
+  const startedAt = Date.now();
+  const nowUnix = Math.floor(startedAt / 1000);
+  const caveats: string[] = [];
+  const dodLabel = longDate(input.dateOfDeath);
+
+  // ---------------------------------------------------------------- 1. On-chain inventory
+  yield { type: "progress", step: "Reading the wallet on the Solana blockchain", detail: "SOL balance, tokens, staked SOL" };
+  const [lamports, splAccounts, t22Accounts, stakeRes, epochInfo, slotSecs] = await Promise.all([
+    getBalanceLamports(owner),
+    getTokenAccounts(owner, TOKEN_PROGRAM),
+    getTokenAccounts(owner, TOKEN_2022_PROGRAM).catch(() => {
+      caveats.push("Token-2022 accounts could not be read, so some newer tokens may be missing.");
+      return [] as ParsedTokenAccount[];
+    }),
+    getStakeAccounts(owner).then(
+      (v) => ({ ok: true as const, v }),
+      () => ({ ok: false as const, v: [] }),
+    ),
+    getEpochInfo().catch(() => null),
+    getAverageSlotSeconds(),
+  ]);
+  if (!stakeRes.ok) caveats.push("Staked SOL could not be checked because the Solana data provider refused the request. Try again later.");
+
+  const epoch = epochInfo
+    ? {
+        current: epochInfo.epoch,
+        endsInHours: slotSecs ? ((epochInfo.slotsInEpoch - epochInfo.slotIndex) * slotSecs) / 3600 : null,
+      }
+    : null;
+
+  // Group token accounts by mint; separate empty accounts (rent can be reclaimed).
+  const emptyAccounts: EmptyAccount[] = [];
+  const byMint = new Map<string, FungibleAgg>();
+  const allTokenAccounts: string[] = [];
+  for (const [list, program] of [
+    [splAccounts, "spl-token"],
+    [t22Accounts, "token-2022"],
+  ] as const) {
+    for (const acc of list) {
+      const info = acc.account.data.parsed.info;
+      allTokenAccounts.push(acc.pubkey);
+      const raw = BigInt(info.tokenAmount.amount);
+      const frozen = info.state === "frozen";
+      if (raw === BigInt(0) && !info.isNative) {
+        const closeAuth = info.closeAuthority ?? owner;
+        const withheld = (info.extensions ?? []).find((e) => e.extension === "transferFeeAmount");
+        const withheldAmount = withheld?.state && Number((withheld.state as { withheldAmount?: number }).withheldAmount ?? 0);
+        let why: string | undefined;
+        if (frozen) why = "The token's issuer froze this account, so it cannot be closed.";
+        else if (closeAuth !== owner) why = "Another address controls closing this account.";
+        else if (withheldAmount) why = "This token keeps fees inside the account; they must be collected before it can be closed.";
+        emptyAccounts.push({ address: acc.pubkey, mint: info.mint, program, lamports: acc.account.lamports, closable: !why, why });
+        continue;
+      }
+      const agg = byMint.get(info.mint) ?? {
+        mint: info.mint,
+        program,
+        accounts: [],
+        raw: BigInt(0),
+        decimals: info.tokenAmount.decimals,
+        frozen: false,
+        hasDelegate: false,
+        isNft: false,
+      };
+      agg.accounts.push(acc.pubkey);
+      agg.raw += raw;
+      agg.frozen ||= frozen;
+      agg.hasDelegate ||= Boolean(info.delegate);
+      byMint.set(info.mint, agg);
+    }
+  }
+  let fungibles = [...byMint.values()];
+  if (fungibles.length > MAX_TOKEN_MINTS) {
+    caveats.push(`This wallet holds ${fungibles.length} different tokens. Heirloom checked the first ${MAX_TOKEN_MINTS}; the rest are not in this report.`);
+    fungibles = fungibles.slice(0, MAX_TOKEN_MINTS);
+  }
+
+  // Mint accounts (supply, authorities, Token-2022 extensions) and Metaplex metadata (names).
+  yield { type: "progress", step: "Reading token names and collectibles", detail: `${fungibles.length} tokens` };
+  const mintList = fungibles.map((f) => f.mint);
+  const [mintInfo, metaAccounts] = await Promise.all([
+    getMints(mintList).catch(() => new Map<string, { program: string; info: ParsedMintInfo }>()),
+    getMultipleAccountsBase64(mintList.map(metadataPda)).catch(() => mintList.map(() => null)),
+  ]);
+  const metadata = new Map<string, ParsedMetadata>();
+  metaAccounts.forEach((a, i) => {
+    if (!a) return;
+    const m = parseMetadata(base64ToBytes(a.data[0]));
+    if (m) metadata.set(mintList[i], m);
+  });
+  const t22Meta = new Map<string, { name: string; symbol: string }>();
+  for (const f of fungibles) {
+    const mi = mintInfo.get(f.mint)?.info;
+    const ext = mi?.extensions?.find((e) => e.extension === "tokenMetadata");
+    if (ext?.state) t22Meta.set(f.mint, { name: String(ext.state.name ?? ""), symbol: String(ext.state.symbol ?? "") });
+    const supply = mi ? BigInt(mi.supply) : null;
+    const md = metadata.get(f.mint);
+    const nftStandard = md?.tokenStandard === 0 || md?.tokenStandard === 3 || md?.tokenStandard === 4;
+    f.isNft = f.decimals === 0 && f.raw === BigInt(1) && (supply === BigInt(1) || nftStandard);
+  }
+
+  // Compressed NFTs and Core assets via DAS, when a provider is configured.
+  let dasAssets: DasAsset[] = [];
+  if (dasAvailable()) {
+    try {
+      const r = await getAssetsByOwner(owner);
+      dasAssets = r.items.filter((a) => !a.burnt && (a.compression?.compressed || a.interface === "MplCoreAsset"));
+      if (!r.complete) caveats.push("This wallet holds a very large number of collectibles; only the first 5,000 were checked.");
+    } catch {
+      caveats.push("Compressed collectibles could not be checked this time.");
+    }
+  } else {
+    caveats.push("Compressed collectibles (a cheap kind of NFT, often used for spam) were not checked, because no DAS data provider is configured.");
+  }
+
+  // ---------------------------------------------------------------- 2. History after the date
+  yield { type: "progress", step: `Checking what changed after ${dodLabel}`, detail: "Rebuilding balances from the transaction history" };
+  const paid = cfg.rpcLabel !== "public";
+  // The rebuild runs on the Solana RPC while the CoinGecko steps below run; it is awaited before
+  // the holdings are assembled.
+  const historyPromise = rebuildSince({
+    owner,
+    tokenAccounts: fungibles.flatMap((f) => f.accounts).slice(0, paid ? 300 : 60),
+    cutoffUnix,
+    txBudget: paid ? 400 : 60,
+    // Keep the whole lookup inside a serverless time limit.
+    deadline: startedAt + (paid ? 35_000 : 30_000),
+    transfers: cgMode() === "pro" ? (from, to) => walletTransfers(owner, from, to, 5) : undefined,
+  });
+  historyPromise.catch(() => {}); // awaited later; avoid an unhandled-rejection warning meanwhile
+
+  // ---------------------------------------------------------------- 3. Prices today (CoinGecko)
+  yield { type: "progress", step: "Getting today's prices from CoinGecko", detail: "Prices and how easy each token is to sell" };
+  const fungibleMints = fungibles.filter((f) => !f.isNft).map((f) => f.mint);
+  let onchain = new Map<string, OnchainToken>();
+  const priceLookupFailed = new Set<string>();
+  const listedPromise = getLookalikeIndex();
+  const fetchOnchain = async (mints: string[]) => {
+    if (mints.length === 0) return;
+    try {
+      const r = await onchainTokens(mints);
+      for (const [k, v] of r.tokens) onchain.set(k, v);
+      for (const m of r.failed) priceLookupFailed.add(m);
+    } catch (e) {
+      mints.forEach((m) => priceLookupFailed.add(m));
+      if (!(e instanceof CgError)) throw e;
+    }
+  };
+  await fetchOnchain(fungibleMints);
+  if (priceLookupFailed.size > 0) {
+    caveats.push(
+      `CoinGecko prices for ${priceLookupFailed.size} token${priceLookupFailed.size === 1 ? "" : "s"} could not be loaded this time, so some values are missing. Please run the lookup again in a minute.`,
+    );
+  }
+  const lookIndex = await listedPromise;
+  if (!lookIndex) caveats.push("CoinGecko's list of known tokens was not available, so copies of well-known token names could not be checked.");
+  let walletBal: WalletBalance[] | null = null;
+  if (cgMode() === "pro") {
+    try {
+      walletBal = await walletBalances(owner);
+    } catch {
+      walletBal = null;
+    }
+  }
+  const walletBalByMint = new Map((walletBal ?? []).map((b) => [b.address, b]));
+  const coinIds = new Set<string>([SOL_COINGECKO_ID]);
+  for (const t of onchain.values()) if (t.coingecko_coin_id) coinIds.add(t.coingecko_coin_id);
+  for (const b of walletBal ?? []) if (b.coingecko_coin_id) coinIds.add(b.coingecko_coin_id);
+  let simple: Awaited<ReturnType<typeof simplePrice>> = {};
+  let simpleFailed = false;
+  try {
+    simple = await simplePrice([...coinIds]);
+  } catch {
+    simpleFailed = true;
+    caveats.push("CoinGecko's main price feed did not answer; on-chain prices were used instead where possible.");
+  }
+  const solNow = simple[SOL_COINGECKO_ID]?.usd ?? Number(onchain.get(WSOL_MINT)?.price_usd ?? NaN);
+  const solNowAt = simple[SOL_COINGECKO_ID]?.last_updated_at ? new Date(simple[SOL_COINGECKO_ID].last_updated_at! * 1000).toISOString() : new Date().toISOString();
+
+  // ---------------------------------------------------------------- 4. Security checks for unknown tokens
+  yield { type: "progress", step: "Checking for spam and scam tokens", detail: "CoinGecko token security data" };
+  const infoTargets = fungibleMints
+    .filter((m) => !LST_MINTS[m] && m !== WSOL_MINT)
+    .filter((m) => {
+      const t = onchain.get(m);
+      return !t?.coingecko_coin_id; // listed coins are reviewed by CoinGecko already
+    })
+    .slice(0, cgMode() === "pro" ? 80 : 10);
+  const infos = new Map<string, TokenInfo | null>();
+  const infoLimit = limiter(cgMode() === "pro" ? 6 : 1);
+  await Promise.all(
+    infoTargets.map((m) =>
+      infoLimit(async () => {
+        try {
+          infos.set(m, await tokenInfo(m));
+        } catch {
+          infos.set(m, null);
+        }
+      }),
+    ),
+  );
+  if (fungibleMints.length - infoTargets.length > 0 && infoTargets.length < fungibleMints.filter((m) => !onchain.get(m)?.coingecko_coin_id).length) {
+    caveats.push("Some unknown tokens were not security-checked because of the per-scan limit; they are judged on name and market data only.");
+  }
+
+  // NFT collections tracked by CoinGecko. CoinGecko's Solana NFT list has no collection addresses,
+  // so verified collections are matched by the on-chain collection name.
+  const nftCandidates = fungibles.filter((f) => f.isNft);
+  const nftIdByName = new Map<string, string>();
+  const collectionNames = new Map<string, string>(); // collection key -> on-chain name
+  if (nftCandidates.length > 0 || dasAssets.length > 0) {
+    try {
+      for (const n of await nftListSolana()) {
+        const k = foldName(n.name);
+        if (k.length >= 3 && !nftIdByName.has(k)) nftIdByName.set(k, n.id);
+      }
+    } catch {
+      caveats.push("CoinGecko's NFT list was not available, so collectible prices are missing.");
+    }
+    const verifiedKeys = [...new Set(nftCandidates.map((f) => metadata.get(f.mint)?.collection).filter((c) => c?.verified).map((c) => c!.key))].slice(0, 100);
+    if (verifiedKeys.length > 0) {
+      try {
+        const accts = await getMultipleAccountsBase64(verifiedKeys.map(metadataPda));
+        accts.forEach((a, i) => {
+          const m = a ? parseMetadata(base64ToBytes(a.data[0])) : null;
+          if (m?.name) collectionNames.set(verifiedKeys[i], m.name);
+        });
+      } catch {
+        /* names are optional */
+      }
+    }
+    for (const a of dasAssets) {
+      const g = a.grouping?.find((x) => x.group_key === "collection");
+      if (g?.collection_metadata?.name) collectionNames.set(g.group_value, g.collection_metadata.name);
+    }
+  }
+  const nftIdFor = (collectionKey: string | null, verified: boolean): string | null => {
+    if (!collectionKey || !verified) return null;
+    const name = collectionNames.get(collectionKey);
+    return name ? (nftIdByName.get(foldName(name)) ?? null) : null;
+  };
+
+  // ---------------------------------------------------------------- 4b. History result
+  const history = await historyPromise;
+  if (!history.complete) {
+    caveats.push(
+      history.incompleteReason === "too-much-activity"
+        ? `This wallet had a lot of activity after the date of death (${history.totalTransactions}+ transactions), more than Heirloom rebuilds in one lookup. Quantities on the date are therefore shown as today's quantities.`
+        : history.incompleteReason === "time-limit"
+          ? "Reading this wallet's history took longer than one lookup allows, so quantities on the date are shown as today's quantities. A faster Solana data provider fixes this."
+          : "Part of this wallet's history could not be read, so quantities on the date are shown as today's quantities. Try again in a minute.",
+    );
+  }
+  // Mints that were held at the date of death but are gone now (sent out or account closed since).
+  const goneMints: Array<{ mint: string; rawAtDate: bigint; decimals: number }> = [];
+  for (const [mint, delta] of history.tokenDeltaRaw) {
+    if (!byMint.has(mint) && delta < BigInt(0)) {
+      goneMints.push({ mint, rawAtDate: -delta, decimals: history.decimalsByMint.get(mint) ?? 0 });
+    }
+  }
+  await fetchOnchain(goneMints.map((g) => g.mint).filter((m) => !onchain.has(m)));
+  for (const g of goneMints) {
+    const id = onchain.get(g.mint)?.coingecko_coin_id;
+    if (id && simple[id] === undefined && !simpleFailed) {
+      try {
+        Object.assign(simple, await simplePrice([id]));
+      } catch {
+        /* the on-chain price is used instead */
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- 5. Build holdings
+  const holdings: Holding[] = [];
+  const dayStartUnix = cutoffUnix + 1 - 86400;
+
+  const solQtyNow = lamports / LAMPORTS_PER_SOL;
+  const solAtDate = history.complete ? (lamports - history.solDeltaLamports) / LAMPORTS_PER_SOL : solQtyNow;
+  holdings.push(
+    baseHolding({
+      key: "sol",
+      kind: "sol",
+      name: "Solana",
+      symbol: "SOL",
+      mint: null,
+      program: "native",
+      accounts: [owner],
+      decimals: 9,
+      quantity: solQtyNow,
+      quantityAtDate: solAtDate,
+      quantityAtDateMethod: history.complete ? "Rebuilt from the wallet's transactions after the date" : "Today's quantity (history too long to rebuild)",
+      priceNow: { usd: Number.isFinite(solNow) ? solNow : null, source: "coingecko-simple-price", at: solNowAt },
+      changes: history.solChanges,
+      changesIncomplete: !history.complete,
+      coingeckoId: SOL_COINGECKO_ID,
+    }),
+  );
+
+  for (const s of stakeRes.v) {
+    const p = s.account.data.parsed;
+    const raw: RawStake = {
+      type: p.type,
+      staker: p.info.meta.authorized.staker,
+      withdrawer: p.info.meta.authorized.withdrawer,
+      voter: p.info.stake?.delegation.voter ?? null,
+      activationEpoch: p.info.stake?.delegation.activationEpoch ?? null,
+      deactivationEpoch: p.info.stake?.delegation.deactivationEpoch ?? null,
+      lockupUnix: p.info.meta.lockup.unixTimestamp,
+      lockupEpoch: p.info.meta.lockup.epoch,
+      rentExemptReserve: p.info.meta.rentExemptReserve,
+    };
+    const qty = s.account.lamports / LAMPORTS_PER_SOL;
+    holdings.push(
+      baseHolding({
+        key: `stake:${s.pubkey}`,
+        kind: "stake",
+        name: "Staked SOL",
+        symbol: "SOL",
+        mint: null,
+        program: "stake",
+        accounts: [s.pubkey],
+        decimals: 9,
+        quantity: qty,
+        quantityAtDate: qty,
+        quantityAtDateMethod: "Today's balance (includes staking rewards earned after the date)",
+        priceNow: { usd: Number.isFinite(solNow) ? solNow : null, source: "coingecko-simple-price", at: solNowAt },
+        changes: [],
+        changesIncomplete: false,
+        coingeckoId: SOL_COINGECKO_ID,
+        stake: {
+          voteAccount: raw.voter,
+          state: stakeState(raw, epoch?.current ?? 0),
+          activationEpoch: raw.activationEpoch === null ? null : Number(raw.activationEpoch),
+          deactivationEpoch: raw.deactivationEpoch === null || raw.deactivationEpoch === "18446744073709551615" ? null : Number(raw.deactivationEpoch),
+          staker: raw.staker,
+          withdrawer: raw.withdrawer,
+          walletCanWithdraw: raw.withdrawer === owner,
+          lockedUntil: lockedUntil(raw, epoch?.current ?? 0, nowUnix),
+          rentExemptLamports: Number(raw.rentExemptReserve),
+        },
+      }),
+    );
+  }
+  if (stakeRes.v.length > 0) {
+    caveats.push("Staked SOL is shown at today's balance on both dates. That balance includes staking rewards added after the date of death, which an adviser may treat separately.");
+  }
+
+  const fungibleHoldingFor = (mint: string, program: FungibleAgg["program"], accounts: string[], rawNow: bigint, decimals: number, extra: Partial<FungibleAgg>) => {
+    const t = onchain.get(mint);
+    const wb = walletBalByMint.get(mint);
+    const md = metadata.get(mint);
+    const t22 = t22Meta.get(mint);
+    const name = (md?.name || t22?.name || t?.name || wb?.name || "").trim() || `Unknown token ${short(mint)}`;
+    const symbol = (md?.symbol || t22?.symbol || t?.symbol || wb?.symbol || "").trim() || "?";
+    const coinId = t?.coingecko_coin_id ?? wb?.coingecko_coin_id ?? lookIndex?.byMint.get(mint)?.id ?? null;
+    const qtyNow = toUi(rawNow, decimals);
+    const delta = history.tokenDeltaRaw.get(mint) ?? BigInt(0);
+    const rawAtDate = rawNow - delta;
+    const qtyAtDate = history.complete ? toUi(rawAtDate < BigInt(0) ? BigInt(0) : rawAtDate, decimals) : qtyNow;
+    const changes: Change[] = (history.tokenChanges.get(mint) ?? []).map((c) => ({ at: c.at, signature: c.signature, delta: toUi(c.deltaRaw < BigInt(0) ? -c.deltaRaw : c.deltaRaw, decimals) * (c.deltaRaw < BigInt(0) ? -1 : 1) }));
+    let priceNow: PricePoint = { usd: null, source: "none", at: null };
+    if (mint === WSOL_MINT) priceNow = { usd: Number.isFinite(solNow) ? solNow : null, source: "coingecko-simple-price", at: solNowAt };
+    else if (coinId && simple[coinId]?.usd !== undefined) {
+      priceNow = {
+        usd: simple[coinId].usd ?? null,
+        source: "coingecko-simple-price",
+        at: simple[coinId].last_updated_at ? new Date(simple[coinId].last_updated_at! * 1000).toISOString() : new Date().toISOString(),
+      };
+    } else if (t?.price_usd) priceNow = { usd: Number(t.price_usd), source: "coingecko-onchain-token", at: new Date().toISOString() };
+    else if (wb?.price_usd) priceNow = { usd: Number(wb.price_usd), source: "coingecko-wallet-balances", at: new Date().toISOString() };
+    const info = infos.get(mint) ?? null;
+    const mi = mintInfo.get(mint)?.info;
+    return baseHolding({
+      key: `mint:${mint}`,
+      kind: LST_MINTS[mint] ? "lst" : "token",
+      name: mint === WSOL_MINT ? "Wrapped SOL" : name,
+      symbol: mint === WSOL_MINT ? "wSOL" : symbol,
+      mint,
+      program,
+      accounts,
+      decimals,
+      quantity: qtyNow,
+      quantityAtDate: qtyAtDate,
+      quantityAtDateMethod: history.complete
+        ? delta === BigInt(0)
+          ? "Unchanged since the date (no transfers found)"
+          : "Rebuilt from the wallet's transactions after the date"
+        : "Today's quantity (history too long to rebuild)",
+      priceNow,
+      changes,
+      changesIncomplete: !history.complete,
+      coingeckoId: coinId,
+      image: t?.image_url ?? info?.image_url ?? null,
+      frozen: extra.frozen,
+      market: {
+        gtScore: info?.gt_score ?? null,
+        gtVerified: info?.gt_verified ?? null,
+        holders: info?.holders?.count ?? null,
+        lastTradeAt: t?.last_trade_timestamp ? new Date(Number(t.last_trade_timestamp) * 1000).toISOString() : null,
+        mintAuthority: mi ? (mi.mintAuthority ? "yes" : "no") : (info?.mint_authority ?? null),
+        freezeAuthority: mi ? (mi.freezeAuthority ? "yes" : "no") : (info?.freeze_authority ?? null),
+        isHoneypot: info?.is_honeypot ?? null,
+      },
+      _hasDelegate: Boolean(extra.hasDelegate),
+      _extensions: (mi?.extensions ?? []).map((e) => e.extension),
+      _isNsfw: info?.is_nsfw ?? null,
+      _onchain: t ?? null,
+    });
+  };
+
+  for (const f of fungibles) {
+    if (f.isNft) continue;
+    holdings.push(fungibleHoldingFor(f.mint, f.program, f.accounts, f.raw, f.decimals, f));
+  }
+  for (const g of goneMints) {
+    const h = fungibleHoldingFor(g.mint, "spl-token", [], BigInt(0), g.decimals, {});
+    h.quantityAtDate = history.complete ? toUi(g.rawAtDate, g.decimals) : null;
+    h.quantityAtDateMethod = "No longer in the wallet: sent out or closed after the date";
+    holdings.push(h);
+  }
+
+  // NFTs held as SPL tokens.
+  const nftCollectionIds = new Set<string>();
+  for (const f of nftCandidates) {
+    const md = metadata.get(f.mint);
+    const collAddr = md?.collection?.key ?? null;
+    const cgId = nftIdFor(collAddr, Boolean(md?.collection?.verified));
+    if (cgId) nftCollectionIds.add(cgId);
+    const delta = history.tokenDeltaRaw.get(f.mint) ?? BigInt(0);
+    holdings.push(
+      baseHolding({
+        key: `nft:${f.mint}`,
+        kind: "nft",
+        name: (md?.name || t22Meta.get(f.mint)?.name || "").trim() || `Collectible ${short(f.mint)}`,
+        symbol: (md?.symbol || "").trim() || "NFT",
+        mint: f.mint,
+        program: f.program,
+        accounts: f.accounts,
+        decimals: 0,
+        quantity: 1,
+        quantityAtDate: history.complete ? (delta > BigInt(0) ? 0 : 1) : 1,
+        quantityAtDateMethod: history.complete ? (delta > BigInt(0) ? "Arrived after the date" : "Held on the date (no transfers found)") : "Today's quantity",
+        priceNow: { usd: null, source: "none", at: null },
+        changes: (history.tokenChanges.get(f.mint) ?? []).map((c) => ({ at: c.at, signature: c.signature, delta: Number(c.deltaRaw) })),
+        changesIncomplete: !history.complete,
+        frozen: f.frozen,
+        nft: {
+          collectionName: collAddr ? (collectionNames.get(collAddr) ?? null) : null,
+          collectionAddress: collAddr,
+          collectionVerified: Boolean(md?.collection?.verified),
+          compressed: false,
+          coingeckoNftId: cgId,
+        },
+        _hasDelegate: f.hasDelegate,
+      }),
+    );
+  }
+  // Compressed NFTs and Core assets (DAS). We cannot rebuild their history cheaply, so "arrived after"
+  // is unknown for them; their names and collection status still drive the spam check.
+  for (const a of dasAssets) {
+    const coll = a.grouping?.find((g) => g.group_key === "collection");
+    const cgId = coll ? nftIdFor(coll.group_value, coll.verified !== false) : null;
+    if (cgId) nftCollectionIds.add(cgId);
+    holdings.push(
+      baseHolding({
+        key: `asset:${a.id}`,
+        kind: "nft",
+        name: (a.content?.metadata?.name ?? "").trim() || `Collectible ${short(a.id)}`,
+        symbol: (a.content?.metadata?.symbol ?? "").trim() || "NFT",
+        mint: a.id,
+        program: "compressed",
+        accounts: [],
+        decimals: 0,
+        quantity: 1,
+        quantityAtDate: 1,
+        quantityAtDateMethod: "Today's quantity (history of compressed collectibles is not rebuilt)",
+        priceNow: { usd: null, source: "none", at: null },
+        changes: [],
+        changesIncomplete: true,
+        image: a.content?.links?.image ?? null,
+        nft: {
+          collectionName: coll?.collection_metadata?.name ?? null,
+          collectionAddress: coll?.group_value ?? null,
+          collectionVerified: coll ? coll.verified !== false : false,
+          compressed: Boolean(a.compression?.compressed),
+          coingeckoNftId: cgId,
+        },
+      }),
+    );
+  }
+
+  // NFT floor prices today.
+  const floors = new Map<string, { usd: number | null; name: string }>();
+  const nftLimit = limiter(cgMode() === "pro" ? 4 : 1);
+  await Promise.all(
+    [...nftCollectionIds].slice(0, 40).map((id) =>
+      nftLimit(async () => {
+        try {
+          const c = await nftCollection(id);
+          if (c) floors.set(id, { usd: c.floor_price?.usd ?? null, name: c.name });
+        } catch {
+          /* ignore */
+        }
+      }),
+    ),
+  );
+  for (const h of holdings) {
+    if (h.kind !== "nft" || !h.nft?.coingeckoNftId) continue;
+    const f = floors.get(h.nft.coingeckoNftId);
+    if (f) {
+      h.nft.collectionName = f.name;
+      h.priceNow = { usd: f.usd, source: "coingecko-nft-floor", at: new Date().toISOString() };
+    }
+  }
+
+  // ---------------------------------------------------------------- 6. Prices on the date of death
+  yield { type: "progress", step: `Looking up prices on ${dodLabel}`, detail: "CoinGecko price history" };
+  const dateLimit = limiter(cgMode() === "pro" ? 6 : 1);
+  const endMs = (cutoffUnix + 1) * 1000;
+  const solChart = await coinChartRange(SOL_COINGECKO_ID, dayStartUnix, cutoffUnix + 3600).catch(() => [] as Array<[number, number]>);
+  const solPoint = pickAtOrBefore(solChart, endMs);
+  const solAtDatePrice: PricePoint = solPoint
+    ? { usd: solPoint[1], source: "coingecko-coin-chart", at: new Date(solPoint[0]).toISOString() }
+    : { usd: null, source: "none", at: null, note: "CoinGecko had no SOL price for that day." };
+
+  // Skip date lookups for holdings that are obviously spam by name alone (saves calls, no value anyway).
+  const obviousSpam = (h: Holding) => nameFlags(h.name, h.symbol, h.mint, Boolean(h.coingeckoId)).some((f) => f.strength === "strong");
+
+  await Promise.all(
+    holdings.map((h) =>
+      dateLimit(async () => {
+        if (h.kind === "sol" || h.kind === "stake" || h.mint === WSOL_MINT) {
+          h.priceAtDate = solAtDatePrice;
+          return;
+        }
+        if (obviousSpam(h) || (h.quantityAtDate ?? 0) === 0) {
+          h.priceAtDate = { usd: null, source: "none", at: null, note: (h.quantityAtDate ?? 0) === 0 ? "Not held on that date." : "Not looked up (likely spam)." };
+          return;
+        }
+        if (h.kind === "nft") {
+          const id = h.nft?.coingeckoNftId;
+          if (!id) {
+            h.priceAtDate = { usd: null, source: "none", at: null, note: "Collection not tracked by CoinGecko." };
+            return;
+          }
+          try {
+            const days = (nowUnix - dayStartUnix) / 86400 + 1;
+            const pts = await nftFloorHistory(id, days);
+            const p = pickAtOrBefore(pts, endMs);
+            h.priceAtDate = p
+              ? { usd: p[1], source: "coingecko-nft-chart", at: new Date(p[0]).toISOString() }
+              : { usd: null, source: "none", at: null, note: "No floor price recorded for that date." };
+          } catch {
+            h.priceAtDate = { usd: null, source: "none", at: null, note: "Floor price history not available with the current CoinGecko plan." };
+          }
+          return;
+        }
+        // Listed coins: CoinGecko aggregated price history.
+        if (h.coingeckoId) {
+          try {
+            const pts = await coinChartRange(h.coingeckoId, dayStartUnix, cutoffUnix + 3600);
+            const p = pickAtOrBefore(pts, endMs);
+            if (p) {
+              h.priceAtDate = { usd: p[1], source: "coingecko-coin-chart", at: new Date(p[0]).toISOString() };
+              return;
+            }
+          } catch {
+            /* fall through to on-chain */
+          }
+        }
+        // Long-tail tokens: on-chain daily candle from the most liquid pool.
+        const mint = h.mint!;
+        try {
+          const candles = await tokenOhlcvDay(mint, cutoffUnix + 1, 3);
+          const c = candles.filter((k) => k[0] <= dayStartUnix).sort((a, b) => b[0] - a[0])[0];
+          if (c) {
+            h.priceAtDate = {
+              usd: c[4],
+              source: "coingecko-onchain-ohlcv",
+              at: new Date((c[0] + 86400) * 1000).toISOString(),
+              note: c[0] < dayStartUnix ? `No trades that day; last close from ${isoDay(c[0])}.` : undefined,
+            };
+            return;
+          }
+        } catch {
+          /* fall back to the pool endpoint */
+        }
+        const pool = (h as HoldingInternal)._onchain?.topPool?.address;
+        if (pool) {
+          try {
+            const candles = await poolOhlcvDay(pool, mint, cutoffUnix + 1, 3);
+            const c = candles.filter((k) => k[0] <= dayStartUnix).sort((a, b) => b[0] - a[0])[0];
+            if (c) {
+              h.priceAtDate = {
+                usd: c[4],
+                source: "coingecko-pool-ohlcv",
+                at: new Date((c[0] + 86400) * 1000).toISOString(),
+                note: `Daily close in its main pool today (${short(pool)}).${c[0] < dayStartUnix ? ` No trades that day; last close from ${isoDay(c[0])}.` : ""}`,
+              };
+              return;
+            }
+          } catch {
+            /* no data */
+          }
+        }
+        h.priceAtDate = { usd: null, source: "none", at: null, note: "No market price found for that date." };
+      }),
+    ),
+  );
+
+  // ---------------------------------------------------------------- 7. Sale estimates, groups, totals
+  // Several different unlisted tokens with the same name in one wallet are a sign of a copy-cat batch.
+  const dupCount = new Map<string, number>();
+  for (const h of holdings) {
+    if (h.kind !== "token" || h.coingeckoId) continue;
+    const k = foldName(h.name);
+    if (k.length >= 2) dupCount.set(k, (dupCount.get(k) ?? 0) + 1);
+  }
+  for (const h of holdings) {
+    h.valueNow = h.priceNow.usd !== null ? h.quantity * h.priceNow.usd : null;
+    h.valueAtDate = h.priceAtDate.usd !== null && h.quantityAtDate !== null ? h.quantityAtDate * h.priceAtDate.usd : null;
+    const internal = h as HoldingInternal;
+    const t = internal._onchain;
+    const face = h.valueNow;
+    let sale: Holding["sale"] = null;
+    if ((h.kind === "token" || h.kind === "lst") && face !== null && face > 0) {
+      const reserve = t?.total_reserve_in_usd ? Number(t.total_reserve_in_usd) : null;
+      const pool = t?.topPool;
+      let usdEst: number | null = null;
+      let method = "";
+      // Primary: the token's total liquidity across all its pools (what a swap router can reach).
+      // Fallback: the price impact of selling into its main pool, scaled to the market price.
+      const poolSide = pool ? (pool.baseTokenAddress === h.mint ? pool.baseBalance : pool.quoteTokenAddress === h.mint ? pool.quoteBalance : null) : null;
+      if (reserve !== null && reserve > 0) {
+        usdEst = reserveSaleUsd(face, reserve);
+        method = `Estimated from the token's total trading liquidity across its pools (about ${Math.round(reserve).toLocaleString("en-US")} USD, CoinGecko on-chain data), as if the whole amount were sold at once, before fees.`;
+      } else if (pool && poolSide !== null && poolSide > 0) {
+        usdEst = poolImpactSaleUsd(face, h.quantity, poolSide);
+        method = `Estimated from the price impact of selling the whole amount into its main trading pool (${pool.name}), before fees.`;
+      }
+      if (usdEst !== null) {
+        sale = { usd: Math.min(usdEst, face), method, reserveUsd: reserve, poolAddress: pool?.address, poolName: pool?.name };
+      } else if (reserve !== null) {
+        sale = { usd: null, method: "Not enough pool data to estimate.", reserveUsd: reserve };
+      }
+    }
+    h.sale = sale;
+    const out = classify({
+      kind: h.kind,
+      name: h.name,
+      symbol: h.symbol,
+      mint: h.mint,
+      faceValueUsd: face,
+      saleUsd: sale?.usd ?? null,
+      listedOnCoinGecko: Boolean(h.coingeckoId),
+      hasMarket: h.priceNow.usd !== null || Boolean(t?.topPool),
+      marketUnknown:
+        h.priceNow.usd === null && ((h.mint !== null && priceLookupFailed.has(h.mint)) || (simpleFailed && Boolean(h.coingeckoId))),
+      reserveUsd: t?.total_reserve_in_usd ? Number(t.total_reserve_in_usd) : null,
+      lastTradeUnix: t?.last_trade_timestamp ? Number(t.last_trade_timestamp) : null,
+      arrivedAfterDate: history.complete && h.quantity > 0 && (h.quantityAtDate ?? 0) === 0 && h.kind !== "sol",
+      frozen: Boolean(h.frozen),
+      hasDelegate: Boolean(internal._hasDelegate),
+      security: {
+        isHoneypot: h.market?.isHoneypot ?? null,
+        gtScore: h.market?.gtScore ?? null,
+        gtVerified: h.market?.gtVerified ?? null,
+        isNsfw: internal._isNsfw ?? null,
+      },
+      token2022Extensions: internal._extensions ?? [],
+      lookalike:
+        h.kind === "sol" || h.kind === "stake"
+          ? undefined
+          : { ...checkLookalike(h.name, h.symbol, h.mint, lookIndex), duplicates: h.kind === "token" ? (dupCount.get(foldName(h.name)) ?? 0) : 0 },
+      nft:
+        h.kind === "nft"
+          ? {
+              collectionVerified: Boolean(h.nft?.collectionVerified),
+              trackedByCoinGecko: Boolean(h.nft?.coingeckoNftId),
+              compressed: Boolean(h.nft?.compressed),
+              floorUsd: h.priceNow.usd,
+            }
+          : undefined,
+      nowUnix,
+    });
+    h.group = out.group;
+    h.reasons = out.reasons;
+    h.flags = out.flags;
+    delete internal._onchain;
+    delete internal._hasDelegate;
+    delete internal._extensions;
+    delete internal._isNsfw;
+  }
+
+  // Sort: value, hard, spam; inside each, by value today.
+  const order: Record<Group, number> = { value: 0, hard: 1, spam: 2 };
+  holdings.sort((a, b) => order[a.group] - order[b.group] || (b.valueNow ?? -1) - (a.valueNow ?? -1));
+
+  const byGroup: ScanResult["totals"]["byGroup"] = {
+    value: { now: 0, atDate: 0, count: 0 },
+    hard: { now: 0, atDate: 0, count: 0 },
+    spam: { now: 0, atDate: 0, count: 0 },
+  };
+  let unpriced = 0;
+  for (const h of holdings) {
+    const g = byGroup[h.group];
+    g.count++;
+    // Spam is counted but never valued: its "price" is usually a manipulated pool.
+    if (h.group === "spam") continue;
+    if (h.group === "hard" && h.sale?.usd !== null && h.sale?.usd !== undefined) g.now += h.sale.usd;
+    else g.now += h.valueNow ?? 0;
+    g.atDate += h.valueAtDate ?? 0;
+    if (h.valueNow === null) unpriced++;
+  }
+  const reclaimableRentSol = emptyAccounts.filter((e) => e.closable).reduce((s, e) => s + e.lamports, 0) / LAMPORTS_PER_SOL;
+
+  const refusals = refusedFamilies();
+  if (refusals.includes("token-ohlcv")) caveats.push("CoinGecko's token price-history endpoint is not available with the current key; date-of-death prices for unlisted tokens came from each token's main pool instead.");
+  if (cgMode() === "keyless") caveats.push("Running without a CoinGecko API key (development mode): some CoinGecko data was not available.");
+
+  const sources: ScanSource[] = [
+    { name: "CoinGecko API: prices, price history, token security and liquidity", url: "https://www.coingecko.com/en/api", used: true },
+    { name: "GeckoTerminal: on-chain prices and pools", url: "https://www.geckoterminal.com", used: true },
+    {
+      name: `Solana RPC (${cfg.rpcLabel === "helius" ? "Helius" : cfg.rpcLabel === "custom" ? "custom provider" : "public endpoint"}): balances, tokens, stake accounts, transaction history`,
+      url: "https://solana.com/docs/rpc",
+      used: true,
+    },
+    { name: "Metaplex Token Metadata: token and collectible names", url: "https://developers.metaplex.com/token-metadata", used: true },
+  ];
+  if (dasAvailable()) sources.push({ name: "Helius DAS API: compressed collectibles", url: "https://www.helius.dev/docs/das-api", used: true });
+
+  const result: ScanResult = {
+    address: owner,
+    inputName: input.inputName ?? null,
+    dateOfDeath: input.dateOfDeath,
+    dateCutoff: new Date(cutoffUnix * 1000).toISOString(),
+    generatedAt: new Date().toISOString(),
+    holdings,
+    emptyAccounts,
+    totals: {
+      valueNow: byGroup.value.now + byGroup.hard.now,
+      valueAtDate: byGroup.value.atDate + byGroup.hard.atDate,
+      byGroup,
+      reclaimableRentSol,
+      unpricedCount: unpriced,
+    },
+    epoch,
+    caveats: [...new Set(caveats)],
+    sources,
+    pricesIncomplete: priceLookupFailed.size > 0 || simpleFailed,
+    ownerActivityAfterDate: {
+      signedByOwner: history.signedByOwner.length,
+      total: history.totalTransactions,
+      incomplete: !history.complete,
+    },
+  };
+  yield { type: "result", result };
+}
+
+// ------------------------------------------------------------------ helpers
+
+let lookCache: { at: number; index: LookalikeIndex } | null = null;
+
+/** Index of CoinGecko-listed Solana coins by folded name and symbol, rebuilt once a day. */
+async function getLookalikeIndex(): Promise<LookalikeIndex | null> {
+  if (lookCache && Date.now() - lookCache.at < 24 * 3600_000) return lookCache.index;
+  try {
+    const index = buildIndex(await coinsListSolana());
+    lookCache = { at: Date.now(), index };
+    return index;
+  } catch {
+    return null;
+  }
+}
+
+type HoldingInternal = Holding & {
+  _onchain?: OnchainToken | null;
+  _hasDelegate?: boolean;
+  _extensions?: string[];
+  _isNsfw?: boolean | null;
+};
+
+function baseHolding(
+  h: Omit<Holding, "priceAtDate" | "valueNow" | "valueAtDate" | "sale" | "group" | "reasons" | "flags"> & {
+    _onchain?: OnchainToken | null;
+    _hasDelegate?: boolean;
+    _extensions?: string[];
+    _isNsfw?: boolean | null;
+  },
+): HoldingInternal {
+  return {
+    ...h,
+    priceAtDate: { usd: null, source: "none", at: null },
+    valueNow: null,
+    valueAtDate: null,
+    sale: null,
+    group: "hard",
+    reasons: [],
+    flags: [],
+  };
+}

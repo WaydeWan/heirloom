@@ -1,0 +1,335 @@
+// Sorting holdings into three plain-language groups, with the reasons shown to the heir.
+// Pure functions: no network, so they are unit-tested and reused by the measurement script.
+
+import type { LookalikeResult } from "./lookalike";
+import { CANONICAL_BY_SYMBOL } from "./solana/constants";
+import type { Group, RiskFlag } from "./types";
+
+export interface ClassifyInput {
+  kind: "sol" | "stake" | "lst" | "token" | "nft";
+  name: string;
+  symbol: string;
+  mint: string | null;
+  /** Face value today in USD (quantity x price), or null when there is no price. */
+  faceValueUsd: number | null;
+  /** Estimated USD from actually selling the whole holding, or null. */
+  saleUsd: number | null;
+  /** CoinGecko lists this as a coin (has a coin id). */
+  listedOnCoinGecko: boolean;
+  /** GeckoTerminal/CoinGecko found any market for it (price or pool). */
+  hasMarket: boolean;
+  /** The price lookup itself failed (network or rate limit), so "no market" is not known. */
+  marketUnknown?: boolean;
+  /** Total USD liquidity of the token across its pools. */
+  reserveUsd: number | null;
+  /** Unix seconds of the last trade CoinGecko saw, if known. */
+  lastTradeUnix: number | null;
+  /** The token account (or NFT) first appeared after the date of death. */
+  arrivedAfterDate: boolean;
+  frozen: boolean;
+  hasDelegate: boolean;
+  security?: {
+    isHoneypot?: string | null;
+    gtScore?: number | null;
+    gtVerified?: boolean | null;
+    isNsfw?: boolean | null;
+    mintAuthority?: string | null;
+    freezeAuthority?: string | null;
+  };
+  token2022Extensions?: string[];
+  nft?: { collectionVerified: boolean; trackedByCoinGecko: boolean; compressed: boolean; floorUsd: number | null };
+  /** Name-imitation signals (see lookalike.ts). */
+  lookalike?: LookalikeResult & { duplicates: number };
+  nowUnix: number;
+}
+
+export interface ClassifyOutput {
+  group: Group;
+  reasons: string[];
+  flags: RiskFlag[];
+}
+
+const LINK_RE = /(https?:\/\/|www\.|\.(com|io|xyz|net|org|app|fi|gg|me|co|site|online|live|club|pro|top|vip|link|claims?|finance|exchange|cash|ltd|fun|world|ai|info|biz|cc|tk|ml|sbs|lol)\b|t\.me\/|\[.*\]\(.*\))/i;
+const BAIT_RE = /\b(claim|claimable|airdrop|reward|rewards|voucher|visit|free|gift|bonus|redeem|eligible|allocation|whitelist|winner|congrat|unclaimed|access pass|mint now|notice)\b/i;
+const BAIT_EMOJI_RE = /[✅✔🎁🎉💰💎🚀🔥⚡]/u;
+
+/** Flags that come from the name and symbol alone. Exported for tests. */
+export function nameFlags(name: string, symbol: string, mint: string | null, listed: boolean): RiskFlag[] {
+  const flags: RiskFlag[] = [];
+  const text = `${name} ${symbol}`;
+  if (LINK_RE.test(text)) {
+    flags.push({
+      code: "name-has-link",
+      text: "Its name contains a web address. Real tokens almost never do this; it is a common trick to lure people to a fake website that empties their wallet.",
+      // A few real, CoinGecko-listed projects have a domain in their name (e.g. "Fetch.ai").
+      strength: listed ? "weak" : "strong",
+    });
+  }
+  if (BAIT_RE.test(text) || BAIT_EMOJI_RE.test(text)) {
+    flags.push({
+      code: "name-has-bait-words",
+      text: "Its name uses bait words such as \"claim\", \"reward\" or \"airdrop\". Scam tokens use these to make people visit a site and approve a transaction.",
+      strength: listed ? "weak" : "strong",
+    });
+  }
+  const sym = symbol.trim().toUpperCase();
+  const canonical = CANONICAL_BY_SYMBOL[sym];
+  if (canonical && mint && mint !== canonical) {
+    flags.push({
+      code: "impersonates-known-token",
+      text: `It calls itself ${sym}, but it is not the real ${sym} token: its token address is different. Copies like this are worth nothing.`,
+      strength: "strong",
+    });
+  }
+  return flags;
+}
+
+function usd(n: number): string {
+  if (n >= 1000) return `$${Math.round(n).toLocaleString("en-US")}`;
+  if (n >= 1) return `$${n.toFixed(2)}`;
+  if (n >= 0.01) return `$${n.toFixed(2)}`;
+  return "less than $0.01";
+}
+
+export function classify(input: ClassifyInput): ClassifyOutput {
+  const flags: RiskFlag[] = [];
+
+  // Native SOL and native stake accounts are never spam.
+  if (input.kind === "sol") {
+    return { group: "value", reasons: ["SOL, the main currency of the Solana network. Valued at the CoinGecko market price."], flags };
+  }
+  if (input.kind === "stake") {
+    return {
+      group: "value",
+      reasons: ["Staked SOL: SOL lent to a validator to earn rewards. Valued at the SOL market price. It has to be unstaked before it can be moved."],
+      flags,
+    };
+  }
+
+  flags.push(...nameFlags(input.name, input.symbol, input.mint, input.listedOnCoinGecko));
+
+  const la = input.lookalike;
+  if (la && !input.listedOnCoinGecko) {
+    const already = flags.some((f) => f.code === "impersonates-known-token");
+    if (la.invisible) {
+      flags.push({
+        code: "invisible-characters",
+        text: "Its name contains hidden, invisible characters. Scammers use them to make a fake token's name look exactly like a real one.",
+        strength: "strong",
+      });
+    }
+    if (la.mixedScript) {
+      flags.push({
+        code: "lookalike-letters",
+        text: "Its name mixes in look-alike letters from other alphabets (for example a Cyrillic \"а\" instead of a Latin \"a\") so that it looks like a well-known name.",
+        strength: "strong",
+      });
+    }
+    const thinOrNone = !input.hasMarket || input.reserveUsd === null || input.reserveUsd < 1000;
+    if (la.copiesName && !already) {
+      flags.push({
+        code: "copies-listed-name",
+        text: `It uses the name of ${la.copiesName.name}, a token listed on CoinGecko, but it is a different token with a different address.${thinOrNone ? " Copies like this are worth nothing." : ""}`,
+        strength: thinOrNone ? "strong" : "weak",
+      });
+    } else if (la.sharesSymbol && !already && !la.copiesName) {
+      flags.push({
+        code: "shares-listed-symbol",
+        text: `It shares the symbol ${la.sharesSymbol.symbol.toUpperCase()} with ${la.sharesSymbol.name}, a different token listed on CoinGecko.`,
+        strength: "weak",
+      });
+    }
+    if (la.duplicates >= 3) {
+      flags.push({
+        code: "duplicate-names",
+        text: `This wallet holds ${la.duplicates} different tokens with this same name. At most one of them can be genuine; batches of copies are a common scam.`,
+        strength: "strong",
+      });
+    }
+  }
+
+  const sec = input.security ?? {};
+  if (sec.isHoneypot === "yes") {
+    flags.push({
+      code: "honeypot",
+      text: "CoinGecko's security check marks it as a honeypot: it can be bought but not sold.",
+      strength: "strong",
+    });
+  }
+  if (sec.isNsfw) {
+    flags.push({ code: "nsfw", text: "CoinGecko marks its name as offensive or adult content.", strength: "weak" });
+  }
+  if (typeof sec.gtScore === "number" && sec.gtScore < 20 && !input.listedOnCoinGecko) {
+    flags.push({
+      code: "low-gt-score",
+      text: `GeckoTerminal gives it a very low trust score (${Math.round(sec.gtScore)} out of 100), based on its liquidity, trading, holders and token setup.`,
+      strength: "weak",
+    });
+  }
+  if (!input.hasMarket && !input.marketUnknown) {
+    flags.push({
+      code: "no-market",
+      text: "No one is trading it: CoinGecko and GeckoTerminal show no market or price for it.",
+      strength: "weak",
+    });
+  }
+  if (input.arrivedAfterDate) {
+    flags.push({
+      code: "arrived-after-date",
+      text: "It arrived in the wallet after the date of death, so the owner did not ask for it. Unrequested tokens are usually advertising or bait.",
+      strength: "weak",
+    });
+  }
+  if (input.frozen) {
+    flags.push({
+      code: "frozen-account",
+      text: "The token's issuer has frozen this holding, so it cannot be moved or sold until they unfreeze it.",
+      strength: "weak",
+    });
+  }
+  if (input.hasDelegate) {
+    flags.push({
+      code: "has-delegate",
+      text: "Another address has been given permission to move these tokens. If the family did not set this up, it may be a scam approval.",
+      strength: "weak",
+    });
+  }
+  const ext = input.token2022Extensions ?? [];
+  if (ext.includes("permanentDelegate")) {
+    flags.push({
+      code: "permanent-delegate",
+      text: "The token's creator kept the power to move or destroy anyone's tokens at any time.",
+      strength: "weak",
+    });
+  }
+  if (ext.includes("transferHook")) {
+    flags.push({
+      code: "transfer-hook",
+      text: "Every transfer of this token runs extra code chosen by its creator, which can block or charge for transfers.",
+      strength: "weak",
+    });
+  }
+  if (input.nft && !input.nft.collectionVerified && !input.nft.trackedByCoinGecko) {
+    flags.push({
+      code: "unverified-nft-collection",
+      text: "This collectible does not belong to a verified collection, and CoinGecko does not track it.",
+      strength: "weak",
+    });
+  }
+
+  const strong = flags.filter((f) => f.strength === "strong");
+  const has = (c: RiskFlag["code"]) => flags.some((f) => f.code === c);
+
+  // 1. Spam or scam.
+  const unsolicitedWorthless = has("no-market") && (has("arrived-after-date") || has("low-gt-score") || has("nsfw"));
+  const junkCollectible = input.kind === "nft" && has("unverified-nft-collection") && (has("arrived-after-date") || input.nft?.compressed === true);
+  if (strong.length > 0 || unsolicitedWorthless || junkCollectible) {
+    const lead = strong[0] ?? flags.find((f) => f.code === "arrived-after-date") ?? flags[0];
+    const reasons = [
+      "Likely spam or a scam. Do not interact with it, and do not visit any website it mentions.",
+      ...[lead, ...flags.filter((f) => f !== lead)].filter(Boolean).map((f) => f!.text),
+    ];
+    return { group: "spam", reasons, flags };
+  }
+
+  // 2. Collectibles: sold one at a time, so they are "hard to sell" even when tracked.
+  if (input.kind === "nft") {
+    const floor = input.nft?.floorUsd ?? null;
+    const reasons = [
+      floor !== null
+        ? `A collectible (NFT). Collectibles sell one at a time on marketplaces. Valued at the collection's floor price (the lowest current asking price), about ${usd(floor)}; a buyer may pay more or less.`
+        : "A collectible (NFT). CoinGecko does not track a price for its collection, so its value is unknown. It may still be worth something to collectors.",
+      ...flags.map((f) => f.text),
+    ];
+    return { group: "hard", reasons, flags };
+  }
+
+  // 3a. The price lookup failed: say so instead of guessing.
+  if (input.marketUnknown && input.faceValueUsd === null) {
+    return {
+      group: "hard",
+      reasons: [
+        "Its price could not be loaded this time (the price service did not answer). Run the lookup again in a minute to value it.",
+        ...flags.map((f) => f.text),
+      ],
+      flags,
+    };
+  }
+
+  // 3b. No market at all, but no sign of spam either.
+  if (!input.hasMarket || input.faceValueUsd === null) {
+    return {
+      group: "hard",
+      reasons: [
+        "No market price found. It may be a locked, retired or very small token. Its value is unknown, so it is listed without a value.",
+        ...flags.filter((f) => f.code !== "no-market").map((f) => f.text),
+      ],
+      flags,
+    };
+  }
+
+  // 4. Thin liquidity: selling the whole holding would move the price a lot.
+  const face = input.faceValueUsd;
+  const sale = input.saleUsd;
+  const thin = sale !== null && face > 1 && sale < face * 0.9;
+  const tinyMarket = input.reserveUsd !== null && input.reserveUsd < 1000 && face > 10;
+  const stale = input.lastTradeUnix !== null && input.nowUnix - input.lastTradeUnix > 30 * 86400;
+  if (thin || tinyMarket || stale) {
+    const parts: string[] = [];
+    if (thin && sale !== null) {
+      parts.push(
+        `It has a price, but few buyers. Selling all of it at once would likely bring about ${usd(sale)}, not the ${usd(face)} it is worth on paper.`,
+      );
+      flags.push({ code: "thin-liquidity", text: parts[0], strength: "weak" });
+    } else if (tinyMarket) {
+      parts.push(`It has a price, but the whole market for it holds only about ${usd(input.reserveUsd!)}, so a sale could move the price sharply.`);
+      flags.push({ code: "thin-liquidity", text: parts[0], strength: "weak" });
+    }
+    if (stale) {
+      const t = "Nobody has traded it on-chain for more than 30 days, so the last price may be out of date.";
+      parts.push(t);
+      flags.push({ code: "no-recent-trades", text: t, strength: "weak" });
+    }
+    return { group: "hard", reasons: [...parts, ...flags.filter((f) => !["thin-liquidity", "no-recent-trades"].includes(f.code)).map((f) => f.text)], flags };
+  }
+
+  // 4b. A tiny holding of a token CoinGecko does not list: traded somewhere, but not real value.
+  if (!input.listedOnCoinGecko && input.kind === "token" && face < 1) {
+    return {
+      group: "hard",
+      reasons: [
+        `Worth ${usd(face)} in total, and it is not a coin CoinGecko lists. Too small to be worth acting on.`,
+        ...flags.map((f) => f.text),
+      ],
+      flags,
+    };
+  }
+
+  // 5. Has real value.
+  const lead =
+    input.kind === "lst"
+      ? "A liquid staking token: staked SOL in token form, which keeps earning rewards. It can be sold or swapped back to SOL. Valued at the CoinGecko market price."
+      : input.listedOnCoinGecko
+        ? "Widely traded. Valued at the CoinGecko market price."
+        : "Traded on Solana exchanges with enough buyers for this amount. Valued at the GeckoTerminal on-chain price.";
+  return { group: "value", reasons: [lead, ...flags.map((f) => f.text)], flags };
+}
+
+/**
+ * Rough proceeds from selling `amount` tokens into a pool holding `tokenReserve` of them, scaled to
+ * the market price: face * tokenReserve / (tokenReserve + amount). Only the price impact comes from
+ * the pool, so concentrated-liquidity pools whose balances do not reflect the price cannot distort it.
+ */
+export function poolImpactSaleUsd(faceUsd: number, amount: number, tokenReserve: number): number | null {
+  if (!(faceUsd > 0) || !(amount > 0) || !(tokenReserve > 0)) return null;
+  return (faceUsd * tokenReserve) / (tokenReserve + amount);
+}
+
+/**
+ * Same idea when only the token's total USD liquidity is known (R): treating the pools as one
+ * balanced pool, selling a holding with face value F brings about F * R / (R + F).
+ */
+export function reserveSaleUsd(faceUsd: number, reserveUsd: number): number | null {
+  if (!(faceUsd > 0) || !(reserveUsd > 0)) return null;
+  return (faceUsd * reserveUsd) / (reserveUsd + faceUsd);
+}
