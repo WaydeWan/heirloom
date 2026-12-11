@@ -56,6 +56,24 @@ Reproduce: `node --conditions=react-server --import tsx scripts/measure/valuatio
 
 The remaining false alarm is a token called "Watchtower" that uses the symbol wSOL without being Wrapped SOL; Heirloom's rule that a different token using a top token's symbol is an imitation still applies.
 
-**Be careful with the second column.** The rules were changed after looking at the first run's false alarms, so the second run is not an independent test: it shows the rules no longer make those mistakes. Both runs' outputs are kept (`summary.json` and `results.csv` hold the second run; the first run's false alarms are listed above).
+**Be careful with the second column.** The rules were changed after looking at the first run's false alarms, so the second run is not an independent test: it shows the rules no longer make those mistakes. `summary.json` and `results.csv` hold the second run; the first run's 15 false alarms were:
+
+| Symbol | Name | Rule that fired |
+|---|---|---|
+| LOOKSMAX | looksmax.org | name has a web address |
+| Joby | Free Joby | bait word |
+| MOTION | MOTION | same name as a listed coin, no market |
+| BYE | Bye.fun | name has a web address |
+| ETHICS | ethics.ltd | name has a web address |
+| wSOL | Watchtower | uses a top token's symbol (still flagged) |
+| AAA | aiagent.app | name has a web address |
+| MER | Merchs.fun | name has a web address |
+| cudisSOL | CUDIS | same name as a listed coin, no market |
+| JDx | JD.com xStock | name has a web address |
+| FLWSx | 1-800-Flowers.com xStock | name has a web address |
+| ENERGY | Energy Dollar | same name as a listed coin, no market |
+| BGSOL | Bitget Staked SOL | same name as a listed coin, no market |
+| 420BLAZEIT | 🔥420BLAZEIT🔥 | bait emoji |
+| TEST | Test | same name as a listed coin, no market |
 
 **Not measured.** How much real spam Heirloom catches. There is no independent public list of Solana spam tokens to check against, so we only report the false-alarm side. Every "spam" label in the app shows the reasons that triggered it.
