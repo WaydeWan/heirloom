@@ -7,7 +7,7 @@ import { buildChecklist } from "@/lib/checklist";
 import { loadCached, runScan, saveCached } from "@/lib/client/scanClient";
 import { toCsv } from "@/lib/csv";
 import { longDate } from "@/lib/dates";
-import { qty, shortAddr, usd } from "@/lib/format";
+import { qty, qtyShort, shortAddr, usd } from "@/lib/format";
 import { SAMPLES } from "@/lib/samples";
 import type { Group, Holding, ScanResult } from "@/lib/types";
 import { HoldingRow } from "./HoldingRow";
@@ -129,6 +129,22 @@ function Results({ r, isSample, sampleNote }: { r: ScanResult; isSample: boolean
   const stakes = r.holdings.filter((h) => h.kind === "stake");
   const signed = r.ownerActivityAfterDate?.signedByOwner ?? 0;
   const closable = r.emptyAccounts.filter((e) => e.closable);
+  // The biggest quantity changes after the date (spam left out), by today's value of the change.
+  const changesSince = r.holdings
+    .filter((h) => h.group !== "spam" && h.quantityAtDate !== null && Math.abs(h.quantity - h.quantityAtDate) > 1e-9)
+    .map((h) => {
+      const delta = h.quantity - (h.quantityAtDate as number);
+      const unit = h.priceNow.usd ?? h.priceAtDate.usd ?? 0;
+      const label = h.kind === "sol" ? "SOL" : h.symbol;
+      return {
+        key: h.key,
+        weight: Math.abs(delta) * unit,
+        text: delta < 0 ? `${qtyShort(-delta)} ${label} left the wallet` : `${qtyShort(delta)} ${label} arrived`,
+      };
+    })
+    .filter((c) => c.weight >= 1)
+    .sort((a, b) => b.weight - a.weight)
+    .slice(0, 4);
   const reportHref = `/report?address=${encodeURIComponent(r.address)}&date=${r.dateOfDeath}`;
 
   function downloadCsv() {
@@ -199,6 +215,20 @@ function Results({ r, isSample, sampleNote }: { r: ScanResult; isSample: boolean
               Run the lookup again
             </button>{" "}
             in a minute.
+          </Alert>
+        </section>
+      )}
+
+      {changesSince.length > 0 && (
+        <section className="mt-6">
+          <Alert tone="accent" title={`What changed after ${dodLabel}`}>
+            {changesSince.map((c, i) => (
+              <span key={c.key}>
+                {i > 0 ? (i === changesSince.length - 1 ? " and " : ", ") : ""}
+                {c.text}
+              </span>
+            ))}
+            . Heirloom rebuilt what the wallet held on that date from its transaction history, so the values on that date use the quantities it held then.
           </Alert>
         </section>
       )}

@@ -25,6 +25,16 @@ const cache = new TtlCache<unknown>(5000);
 const proLimit = limiter(6);
 const freeLimit = limiter(1);
 
+// Keep request starts under the plan's per-minute limit (Analyst: 500 calls a minute).
+let nextStart = 0;
+async function pace(): Promise<void> {
+  const gap = cgMode() === "pro" ? 1000 / 7 : 2500;
+  const now = Date.now();
+  const slot = Math.max(now, nextStart);
+  nextStart = slot + gap;
+  if (slot > now) await new Promise((r) => setTimeout(r, slot - now));
+}
+
 /** Endpoint families the current key was refused for (401/403), so callers can fall back and the report can say so. */
 const refused = new Set<string>();
 export function wasRefused(family: string): boolean {
@@ -82,7 +92,10 @@ export async function cg<T>(
   if (refused.has(opts.family)) throw new CgError(403, opts.family, `CoinGecko refused ${opts.family} earlier in this session`);
   const limit = cgMode() === "pro" ? proLimit : freeLimit;
   try {
-    const data = await limit(() => fetchJson<T>(url, { headers, timeoutMs: 20000, retries: cgMode() === "pro" ? 3 : 5 }));
+    const data = await limit(async () => {
+      await pace();
+      return fetchJson<T>(url, { headers, timeoutMs: 20000, retries: cgMode() === "pro" ? 3 : 5 });
+    });
     cache.set(cacheKey, data, opts.ttlMs);
     return data;
   } catch (e) {

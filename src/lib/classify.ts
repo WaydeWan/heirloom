@@ -54,22 +54,29 @@ const BAIT_RE = /\b(claim|claimable|airdrop|reward|rewards|voucher|visit|free|gi
 const BAIT_EMOJI_RE = /[✅✔🎁🎉💰💎🚀🔥⚡]/u;
 
 /** Flags that come from the name and symbol alone. Exported for tests. */
-export function nameFlags(name: string, symbol: string, mint: string | null, listed: boolean): RiskFlag[] {
+/**
+ * Flags that come from the name and symbol alone. `traded` means the token has a real market
+ * (at least $1,000 of liquidity): some genuine tokens are named after a website ("looksmax.org",
+ * "JD.com xStock") or use words like "free", while airdropped bait has no market at all.
+ */
+export function nameFlags(name: string, symbol: string, mint: string | null, listed: boolean, traded = false): RiskFlag[] {
   const flags: RiskFlag[] = [];
   const text = `${name} ${symbol}`;
-  if (LINK_RE.test(text)) {
+  const tokenizedStock = /\bxStock\b/i.test(name);
+  if (LINK_RE.test(text) && !tokenizedStock) {
     flags.push({
       code: "name-has-link",
-      text: "Its name contains a web address. Real tokens almost never do this; it is a common trick to lure people to a fake website that empties their wallet.",
-      // A few real, CoinGecko-listed projects have a domain in their name (e.g. "Fetch.ai").
-      strength: listed ? "weak" : "strong",
+      text: traded || listed
+        ? "Its name contains a web address. That is unusual, but this token is traded, so it may simply be the project's name."
+        : "Its name contains a web address. Real tokens almost never do this; it is a common trick to lure people to a fake website that empties their wallet.",
+      strength: listed || traded ? "weak" : "strong",
     });
   }
   if (BAIT_RE.test(text) || BAIT_EMOJI_RE.test(text)) {
     flags.push({
       code: "name-has-bait-words",
       text: "Its name uses bait words such as \"claim\", \"reward\" or \"airdrop\". Scam tokens use these to make people visit a site and approve a transaction.",
-      strength: listed ? "weak" : "strong",
+      strength: listed || traded ? "weak" : "strong",
     });
   }
   const sym = symbol.trim().toUpperCase();
@@ -106,7 +113,8 @@ export function classify(input: ClassifyInput): ClassifyOutput {
     };
   }
 
-  flags.push(...nameFlags(input.name, input.symbol, input.mint, input.listedOnCoinGecko));
+  const traded = input.hasMarket && input.reserveUsd !== null && input.reserveUsd >= 1000;
+  flags.push(...nameFlags(input.name, input.symbol, input.mint, input.listedOnCoinGecko, traded));
 
   const la = input.lookalike;
   if (la && !input.listedOnCoinGecko) {
@@ -125,12 +133,16 @@ export function classify(input: ClassifyInput): ClassifyOutput {
         strength: "strong",
       });
     }
-    const thinOrNone = !input.hasMarket || input.reserveUsd === null || input.reserveUsd < 1000;
+    const thinOrNone = !traded;
+    // Sharing a name is not enough on its own: genuine projects sometimes share names (e.g. a
+    // staked-SOL token from an exchange). A copy is spam when it also arrived unrequested or uses bait.
+    const baited = flags.some((f) => f.code === "name-has-link" || f.code === "name-has-bait-words");
     if (la.copiesName && !already) {
+      const strong = thinOrNone && (input.arrivedAfterDate || baited);
       flags.push({
         code: "copies-listed-name",
-        text: `It uses the name of ${la.copiesName.name}, a token listed on CoinGecko, but it is a different token with a different address.${thinOrNone ? " Copies like this are worth nothing." : ""}`,
-        strength: thinOrNone ? "strong" : "weak",
+        text: `It uses the name of ${la.copiesName.name}, a token listed on CoinGecko, but it is a different token with a different address.${strong ? " Copies like this are worth nothing." : ""}`,
+        strength: strong ? "strong" : "weak",
       });
     } else if (la.sharesSymbol && !already && !la.copiesName && input.kind !== "nft") {
       flags.push({
@@ -221,11 +233,11 @@ export function classify(input: ClassifyInput): ClassifyOutput {
   const has = (c: RiskFlag["code"]) => flags.some((f) => f.code === c);
 
   // 1. Spam or scam.
-  // A worthless token counts as spam only with evidence it was unrequested. "No market" plus a low
-  // trust score alone also fits deposit receipts, locked tokens and small DAO tokens.
-  const unsolicitedWorthless = has("no-market") && has("arrived-after-date");
+  // "Spam or scam" needs a sign of bait or deception (a strong flag). A token that is merely
+  // worthless and unrequested, with no bait, goes to "hard to sell" instead: deposit receipts,
+  // locked tokens and dead projects look like that too, and calling them scams would mislead.
   const junkCollectible = input.kind === "nft" && has("unverified-nft-collection") && (has("arrived-after-date") || input.nft?.compressed === true);
-  if (strong.length > 0 || unsolicitedWorthless || junkCollectible) {
+  if (strong.length > 0 || junkCollectible) {
     const lead = strong[0] ?? flags.find((f) => f.code === "arrived-after-date") ?? flags[0];
     const reasons = [
       "Likely spam or a scam. Do not interact with it, and do not visit any website it mentions.",

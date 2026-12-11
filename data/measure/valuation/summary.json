@@ -1,0 +1,61 @@
+{
+  "generated_at": "2026-12-11T08:01:58.694Z",
+  "method": "Heirloom price = CoinGecko aggregated price (/coins/{id}/market_chart/range, last hourly point at or before 00:00 UTC of the next day), replaced by GeckoTerminal's on-chain daily close (/onchain/networks/solana/tokens/{mint}/ohlcv/day) when they differ by more than 5% (the app's reconcileDatePrice). Reference = the exchange's daily close for that UTC day (Coinbase if listed, else Kraken).",
+  "tokens": 21,
+  "dates": 45,
+  "missing_heirloom_price": 0,
+  "onchain_used": 29,
+  "heirloom_with_crosscheck": {
+    "comparisons": 933,
+    "abs_diff_pct": {
+      "median": 0.13722800827231726,
+      "p90": 0.6371468002131412,
+      "p99": 4.436800211199597,
+      "max": 24.42840498751201
+    },
+    "share_within": {
+      "0.5%": 0.857449088960343,
+      "1%": 0.9506966773847803,
+      "2%": 0.9753483386923901,
+      "5%": 0.9914255091103966
+    }
+  },
+  "aggregated_only": {
+    "comparisons": 933,
+    "abs_diff_pct": {
+      "median": 0.13893925643400556,
+      "p90": 0.7168403446770312,
+      "p99": 22.16942824703551,
+      "max": 151.47906148828832
+    },
+    "share_within": {
+      "0.5%": 0.842443729903537,
+      "1%": 0.9335476956055734,
+      "2%": 0.9560557341907824,
+      "5%": 0.9689174705251876
+    }
+  },
+  "per_token_median_abs_diff_pct": {
+    "SOL": 0.052,
+    "JUP": 0.136,
+    "BONK": 0.095,
+    "WIF": 0.152,
+    "PYTH": 0.083,
+    "JTO": 0.12,
+    "RAY": 0.14,
+    "ORCA": 0.105,
+    "RENDER": 0.116,
+    "HNT": 0.113,
+    "JITOSOL": 0.269,
+    "MSOL": 0.324,
+    "W": 0.098,
+    "TRUMP": 0.116,
+    "POPCAT": 0.095,
+    "MEW": 0.279,
+    "KMNO": 0.218,
+    "DRIFT": 0.153,
+    "TNSR": 0.307,
+    "ZEUS": 0.351,
+    "FIDA": 0.209
+  }
+}

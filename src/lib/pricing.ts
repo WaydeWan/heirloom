@@ -8,6 +8,28 @@ export function pickAtOrBefore(points: Array<[number, number]>, tMs: number): [n
   return best;
 }
 
+export interface DatePriceChoice {
+  usd: number;
+  /** Which source was chosen. */
+  from: "aggregated" | "onchain";
+  /** Absolute difference between the two sources, in percent, when both exist. */
+  diffPct: number | null;
+}
+
+/**
+ * Choose the price for a date from CoinGecko's aggregated price and the on-chain daily close.
+ * The aggregated price is used unless the on-chain close differs from it by more than
+ * `thresholdPct`; then the on-chain close (actual trades on Solana that day) is used and the
+ * disagreement is reported. Checked against Coinbase and Kraken closes in data/measure/valuation.
+ */
+export function reconcileDatePrice(aggregated: number | null, onchain: number | null, thresholdPct = 5): DatePriceChoice | null {
+  if (aggregated === null && onchain === null) return null;
+  if (aggregated === null) return { usd: onchain as number, from: "onchain", diffPct: null };
+  if (onchain === null || !(onchain > 0)) return { usd: aggregated, from: "aggregated", diffPct: null };
+  const diffPct = (Math.abs(aggregated - onchain) / onchain) * 100;
+  return diffPct > thresholdPct ? { usd: onchain, from: "onchain", diffPct } : { usd: aggregated, from: "aggregated", diffPct };
+}
+
 /** Unix seconds: [start of the UTC day, end of the UTC day] for a YYYY-MM-DD date. */
 export function utcDayBounds(iso: string): { start: number; end: number } {
   const [y, m, d] = iso.split("-").map(Number);

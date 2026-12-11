@@ -1,0 +1,31 @@
+{
+  "generated_at": "2026-12-11T08:12:33.261Z",
+  "ground_truth": "Jupiter verified tokens (tag=verified)",
+  "tokens": 3842,
+  "listed_on_coingecko": 2627,
+  "with_market": 1721,
+  "false_alarms_held_on_date": {
+    "count": 1,
+    "rate": 0.0002602811035918792,
+    "ci95": [
+      0.00004594630171857086,
+      0.0014729930118506616
+    ],
+    "tokens": [
+      "wSOL (sctmWrWMqZnxgYvgS1CPAoN3Pvu3JdYsihN4YWxCnaF): impersonates-known-token:strong no-market:weak"
+    ]
+  },
+  "false_alarms_worst_case": {
+    "count": 6,
+    "rate": 0.0015616866215512754,
+    "ci95": [
+      0.000715915614275768,
+      0.003403234794831045
+    ]
+  },
+  "groups_held_on_date": {
+    "value": 1624,
+    "hard": 2217,
+    "spam": 1
+  }
+}

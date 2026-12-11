@@ -59,9 +59,32 @@ describe("classify", () => {
     expect(out.group).toBe("value");
   });
 
-  it("treats a worthless token that arrived after the date as spam", () => {
+  it("keeps a worthless unrequested token without bait out of 'spam' (it may be a dead but real project)", () => {
     const out = classify(base({ listedOnCoinGecko: false, hasMarket: false, faceValueUsd: null, saleUsd: null, reserveUsd: null, arrivedAfterDate: true }));
-    expect(out.group).toBe("spam");
+    expect(out.group).toBe("hard");
+    expect(out.flags.map((f) => f.code)).toContain("arrived-after-date");
+  });
+
+  it("does not call a traded token named after a website spam", () => {
+    const out = classify(base({ name: "looksmax.org", symbol: "LOOKSMAX", listedOnCoinGecko: false, reserveUsd: 50_000 }));
+    expect(out.group).toBe("value");
+    expect(out.flags.find((f) => f.code === "name-has-link")?.strength).toBe("weak");
+  });
+
+  it("does not treat a tokenized stock's company domain as a link", () => {
+    const out = classify(base({ name: "JD.com xStock", symbol: "JDx", listedOnCoinGecko: false, hasMarket: false, faceValueUsd: null, saleUsd: null, reserveUsd: null }));
+    expect(out.flags.map((f) => f.code)).not.toContain("name-has-link");
+    expect(out.group).toBe("hard");
+  });
+
+  it("needs a second signal before a same-name copy is spam", () => {
+    const index = { copiesName: { id: "x", name: "Bitget Staked SOL", symbol: "bgsol", mint: "Other111111111111111111111111111111111111111" }, sharesSymbol: null, invisible: false, mixedScript: false, duplicates: 0 };
+    const alone = classify(base({ name: "Bitget Staked SOL", symbol: "BGSOL", listedOnCoinGecko: false, hasMarket: false, faceValueUsd: null, saleUsd: null, reserveUsd: null, lookalike: index }));
+    expect(alone.group).toBe("hard");
+    const unrequested = classify(
+      base({ name: "Bitget Staked SOL", symbol: "BGSOL", listedOnCoinGecko: false, hasMarket: false, faceValueUsd: null, saleUsd: null, reserveUsd: null, arrivedAfterDate: true, lookalike: index }),
+    );
+    expect(unrequested.group).toBe("spam");
   });
 
   it("treats a token with no market but no spam signs as hard to sell", () => {

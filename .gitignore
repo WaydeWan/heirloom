@@ -22,8 +22,8 @@ id.json
 # local review briefs and recording scratch files
 review/
 recordings/
-video/tmp/
-video/out/
+# the video pipeline is a local tool (adapted from another project) and its output
+video/
 
 # misc
 *.log

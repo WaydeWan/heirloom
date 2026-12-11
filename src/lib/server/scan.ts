@@ -2,7 +2,8 @@ import "server-only";
 import { PublicKey } from "@solana/web3.js";
 import { classify, poolImpactSaleUsd, reserveSaleUsd, nameFlags } from "../classify";
 import { checkDateOfDeath, isoDay, longDate } from "../dates";
-import { pickAtOrBefore } from "../pricing";
+import { pickAtOrBefore, reconcileDatePrice } from "../pricing";
+import { price as fmtPrice } from "../format";
 import { LAMPORTS_PER_SOL, LST_MINTS, METADATA_PROGRAM, SOL_COINGECKO_ID, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL_MINT } from "../solana/constants";
 import { base64ToBytes, parseMetadata, type ParsedMetadata } from "../solana/metaplex";
 import { lockedUntil, stakeState, type RawStake } from "../solana/stake";
@@ -616,7 +617,11 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
     : { usd: null, source: "none", at: null, note: "CoinGecko had no SOL price for that day." };
 
   // Skip date lookups for holdings that are obviously spam by name alone (saves calls, no value anyway).
-  const obviousSpam = (h: Holding) => nameFlags(h.name, h.symbol, h.mint, Boolean(h.coingeckoId)).some((f) => f.strength === "strong");
+  const obviousSpam = (h: Holding) => {
+    const t = (h as HoldingInternal)._onchain;
+    const traded = Boolean(t?.total_reserve_in_usd && Number(t.total_reserve_in_usd) >= 1000);
+    return nameFlags(h.name, h.symbol, h.mint, Boolean(h.coingeckoId), traded).some((f) => f.strength === "strong");
+  };
 
   await Promise.all(
     holdings.map((h) =>
@@ -647,17 +652,42 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
           }
           return;
         }
-        // Listed coins: CoinGecko aggregated price history.
+        // Listed coins: CoinGecko aggregated price history, cross-checked against the on-chain
+        // daily close (they occasionally disagree by 10-60% for some tokens and dates).
         if (h.coingeckoId) {
-          try {
-            const pts = await coinChartRange(h.coingeckoId, dayStartUnix, cutoffUnix + 3600);
-            const p = pickAtOrBefore(pts, endMs);
-            if (p) {
-              h.priceAtDate = { usd: p[1], source: "coingecko-coin-chart", at: new Date(p[0]).toISOString() };
-              return;
-            }
-          } catch {
-            /* fall through to on-chain */
+          let agg: [number, number] | null = null;
+          let onchainClose: [number, number] | null = null;
+          await Promise.all([
+            coinChartRange(h.coingeckoId, dayStartUnix, cutoffUnix + 3600)
+              .then((pts) => {
+                agg = pickAtOrBefore(pts, endMs);
+              })
+              .catch(() => undefined),
+            tokenOhlcvDay(h.mint!, cutoffUnix + 1, 3)
+              .then((candles) => {
+                const c = candles.find((k) => k[0] === dayStartUnix);
+                if (c && c[4] > 0) onchainClose = [(c[0] + 86400) * 1000, c[4]];
+              })
+              .catch(() => undefined),
+          ]);
+          const a = agg as [number, number] | null;
+          const o = onchainClose as [number, number] | null;
+          const choice = reconcileDatePrice(a ? a[1] : null, o ? o[1] : null);
+          if (choice && a) {
+            h.priceAtDate =
+              choice.from === "aggregated"
+                ? { usd: choice.usd, source: "coingecko-coin-chart", at: new Date(a[0]).toISOString() }
+                : {
+                    usd: choice.usd,
+                    source: "coingecko-onchain-ohlcv",
+                    at: new Date(o![0]).toISOString(),
+                    note: `CoinGecko's aggregated price for that day (${fmtPrice(a[1])}) differs by ${Math.round(choice.diffPct ?? 0)}% from the on-chain closing price, so the on-chain close is used. An adviser may want to check it.`,
+                  };
+            return;
+          }
+          if (choice && o) {
+            h.priceAtDate = { usd: choice.usd, source: "coingecko-onchain-ohlcv", at: new Date(o[0]).toISOString() };
+            return;
           }
         }
         // Long-tail tokens: on-chain daily candle from the most liquid pool.

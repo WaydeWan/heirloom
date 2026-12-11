@@ -25,6 +25,14 @@ export function qty(n: number | null | undefined): string {
   return n.toLocaleString("en-US", { maximumSignificantDigits: 4 });
 }
 
+/** Compact quantity for sentences: whole numbers above 1,000, two decimals above 1. */
+export function qtyShort(n: number): string {
+  const abs = Math.abs(n);
+  if (abs >= 1000) return Math.round(n).toLocaleString("en-US");
+  if (abs >= 1) return n.toLocaleString("en-US", { maximumFractionDigits: 2 });
+  return n.toLocaleString("en-US", { maximumSignificantDigits: 3 });
+}
+
 export function shortAddr(a: string, n = 4): string {
   return a.length > 2 * n + 1 ? `${a.slice(0, n)}…${a.slice(-n)}` : a;
 }
