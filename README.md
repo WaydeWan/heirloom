@@ -30,7 +30,8 @@ Screenshots use the sample wallet: the public treasury of a Solana DAO, not a pe
    - *Spam or scam, don't touch*: links and bait words in names, copies of CoinGecko-listed tokens (including look-alike letters from other alphabets and invisible characters), CoinGecko honeypot flags, worthless tokens that arrived after the date of death.
 5. **A printable estate report** (print-styled page, save as PDF) and a **CSV** for the accountant.
 6. **A next-steps checklist** in plain words: unstaking, deposits to reclaim, spam to leave alone, records to keep, other wallets to look for. Sources for each fact: [docs/checklist-facts.md](docs/checklist-facts.md).
-7. **Optional clean-up.** A read-only mainnet preview builds the transactions that would close the empty accounts and burn the spam and runs them through Solana's transaction simulator (it reports whether each would succeed and how much SOL would come back; nothing is signed or sent). A devnet practice flow lets a connected wallet sign the real close and burn transactions.
+7. **A family letter, for planning ahead.** A living owner enters their own public address and prints a one-page map for their family: what the wallet holds, what is easy to miss, what to do, and blanks to fill in by hand (where the recovery phrase is kept, who to call). Nothing private is typed into the site and nothing is locked in a contract.
+8. **Optional clean-up.** A read-only mainnet preview builds the transactions that would close the empty accounts and burn the spam and runs them through Solana's transaction simulator (it reports whether each would succeed and how much SOL would come back; nothing is signed or sent). A devnet practice flow lets a connected wallet sign the real close and burn transactions.
 
 ## How the CoinGecko API is used
 
