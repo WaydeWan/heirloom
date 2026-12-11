@@ -408,6 +408,9 @@ export async function nftFloorHistory(id: string, days: number): Promise<Array<[
 }
 
 export interface WalletTransfer {
+  /** CoinGecko's identifier for this transfer (unique even when one transaction has several). */
+  id?: string;
+  block_number?: number;
   tx_hash: string;
   direction: "in" | "out";
   token_address: string;
@@ -425,12 +428,12 @@ export async function walletTransfers(address: string, fromIso: string, toIso: s
   const items: WalletTransfer[] = [];
   let cursor: string | undefined;
   for (let i = 0; i < maxPages; i++) {
-    const res = await cg<{ data: Array<{ attributes: WalletTransfer }>; meta: { next_cursor: string | null } }>(
+    const res = await cg<{ data: Array<{ id: string; attributes: WalletTransfer }>; meta: { next_cursor: string | null } }>(
       `/onchain/networks/solana/wallets/${address}/transfers`,
       { from: fromIso, to: toIso, per_page: 300, cursor },
       { family: "wallet-transfers", ttlMs: 10 * MIN },
     );
-    items.push(...res.data.map((d) => d.attributes));
+    items.push(...res.data.map((d) => ({ ...d.attributes, id: d.id })));
     if (!res.meta?.next_cursor) return { items, complete: true };
     cursor = res.meta.next_cursor;
   }

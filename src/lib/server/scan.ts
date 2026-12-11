@@ -31,16 +31,16 @@ import {
 } from "./coingecko";
 import { dasAvailable, getAssetsByOwner, type DasAsset } from "./das";
 import { effectiveRpc } from "./env";
-import { rebuildSince } from "./history";
+import { rebuildSince, rebuildStakeAccounts } from "./history";
 import { limiter } from "./http";
 import {
   getAverageSlotSeconds,
-  getBalanceLamports,
+  getBalanceAt,
   getEpochInfo,
   getMints,
   getMultipleAccountsBase64,
   getStakeAccounts,
-  getTokenAccounts,
+  getTokenAccountsAt,
   type ParsedMintInfo,
   type ParsedTokenAccount,
 } from "./rpc";
@@ -98,12 +98,12 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
 
   // ---------------------------------------------------------------- 1. On-chain inventory
   yield { type: "progress", step: "Reading the wallet on the Solana blockchain", detail: "SOL balance, tokens, staked SOL" };
-  const [lamports, splAccounts, t22Accounts, stakeRes, epochInfo, slotSecs] = await Promise.all([
-    getBalanceLamports(owner),
-    getTokenAccounts(owner, TOKEN_PROGRAM),
-    getTokenAccounts(owner, TOKEN_2022_PROGRAM).catch(() => {
+  const [balanceRead, splRead, t22Read, stakeRes, epochInfo, slotSecs] = await Promise.all([
+    getBalanceAt(owner),
+    getTokenAccountsAt(owner, TOKEN_PROGRAM),
+    getTokenAccountsAt(owner, TOKEN_2022_PROGRAM).catch(() => {
       caveats.push("Token-2022 accounts could not be read, so some newer tokens may be missing.");
-      return [] as ParsedTokenAccount[];
+      return { value: [] as ParsedTokenAccount[], slot: Number.MAX_SAFE_INTEGER };
     }),
     getStakeAccounts(owner).then(
       (v) => ({ ok: true as const, v }),
@@ -113,6 +113,12 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
     getAverageSlotSeconds(),
   ]);
   if (!stakeRes.ok) caveats.push("Staked SOL could not be checked because the Solana data provider refused the request. Try again later.");
+  const lamports = balanceRead.value;
+  const splAccounts = splRead.value;
+  const t22Accounts = t22Read.value;
+  // History stops at the earliest of these reads, so a transfer that lands in between is not
+  // subtracted from balances that do not include it yet.
+  const snapshotSlot = Math.min(balanceRead.slot, splRead.slot, t22Read.slot);
 
   const epoch = epochInfo
     ? {
@@ -211,15 +217,26 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
   const paid = effectiveRpc().label !== "public";
   // The rebuild runs on the Solana RPC while the CoinGecko steps below run; it is awaited before
   // the holdings are assembled.
+  const accountCap = paid ? 300 : 60;
+  const allFungibleAccounts = fungibles.flatMap((f) => f.accounts);
+  const historyDeadline = startedAt + (paid ? 35_000 : 30_000); // keep the lookup inside a serverless time limit
   const historyPromise = rebuildSince({
     owner,
-    tokenAccounts: fungibles.flatMap((f) => f.accounts).slice(0, paid ? 300 : 60),
+    tokenAccounts: allFungibleAccounts.slice(0, accountCap),
+    accountsTruncated: allFungibleAccounts.length > accountCap,
     cutoffUnix,
+    snapshotSlot,
     txBudget: paid ? 400 : 60,
-    // Keep the whole lookup inside a serverless time limit.
-    deadline: startedAt + (paid ? 35_000 : 30_000),
+    deadline: historyDeadline,
     transfers: cgMode() === "pro" ? (from, to) => walletTransfers(owner, from, to, 5) : undefined,
   });
+  const stakeHistoryPromise = rebuildStakeAccounts(
+    stakeRes.v.map((s) => s.pubkey),
+    cutoffUnix,
+    snapshotSlot,
+    historyDeadline,
+  );
+  stakeHistoryPromise.catch(() => {});
   historyPromise.catch(() => {}); // awaited later; avoid an unhandled-rejection warning meanwhile
 
   // ---------------------------------------------------------------- 3. Prices today (CoinGecko)
@@ -259,6 +276,11 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
   const coinIds = new Set<string>([SOL_COINGECKO_ID]);
   for (const t of onchain.values()) if (t.coingecko_coin_id) coinIds.add(t.coingecko_coin_id);
   for (const b of walletBal ?? []) if (b.coingecko_coin_id) coinIds.add(b.coingecko_coin_id);
+  // Coins known only from CoinGecko's full list (not in the on-chain response) need a quote too.
+  for (const m of fungibleMints) {
+    const id = lookIndex?.byMint.get(m)?.id;
+    if (id) coinIds.add(id);
+  }
   let simple: Awaited<ReturnType<typeof simplePrice>> = {};
   let simpleFailed = false;
   try {
@@ -299,13 +321,14 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
   // NFT collections tracked by CoinGecko. CoinGecko's Solana NFT list has no collection addresses,
   // so verified collections are matched by the on-chain collection name.
   const nftCandidates = fungibles.filter((f) => f.isNft);
-  const nftIdByName = new Map<string, string>();
+  const nftIdByName = new Map<string, { id: string; symbol: string } | null>(); // null = ambiguous name
   const collectionNames = new Map<string, string>(); // collection key -> on-chain name
   if (nftCandidates.length > 0 || dasAssets.length > 0) {
     try {
       for (const n of await nftListSolana()) {
         const k = foldName(n.name);
-        if (k.length >= 3 && !nftIdByName.has(k)) nftIdByName.set(k, n.id);
+        if (k.length < 3) continue;
+        nftIdByName.set(k, nftIdByName.has(k) ? null : { id: n.id, symbol: n.symbol ?? "" });
       }
     } catch {
       caveats.push("CoinGecko's NFT list was not available, so collectible prices are missing.");
@@ -327,14 +350,21 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
       if (g?.collection_metadata?.name) collectionNames.set(g.group_value, g.collection_metadata.name);
     }
   }
-  const nftIdFor = (collectionKey: string | null, verified: boolean): string | null => {
+  // CoinGecko's Solana NFT list has no collection addresses, so a verified collection is matched by
+  // its on-chain name; the match is used only when that name is unique in CoinGecko's list and the
+  // symbols (when both exist) agree.
+  const nftIdFor = (collectionKey: string | null, verified: boolean, itemSymbol = ""): string | null => {
     if (!collectionKey || !verified) return null;
     const name = collectionNames.get(collectionKey);
-    return name ? (nftIdByName.get(foldName(name)) ?? null) : null;
+    const hit = name ? nftIdByName.get(foldName(name)) : null;
+    if (!hit) return null;
+    if (hit.symbol && itemSymbol && foldName(hit.symbol) !== foldName(itemSymbol)) return null;
+    return hit.id;
   };
 
   // ---------------------------------------------------------------- 4b. History result
   const history = await historyPromise;
+  const stakeHistory = await stakeHistoryPromise.catch(() => new Map<string, { createdAfter: boolean; deltaLamports: number; complete: boolean }>());
   if (!history.complete) {
     caveats.push(
       history.incompleteReason === "too-much-activity"
@@ -403,6 +433,19 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
       rentExemptReserve: p.info.meta.rentExemptReserve,
     };
     const qty = s.account.lamports / LAMPORTS_PER_SOL;
+    // Stake accounts created after the date held nothing then (the SOL is counted where it came
+    // from); otherwise reverse withdrawals, splits and merges after the date. Rewards are not
+    // transactions, so they stay in.
+    const sh = stakeHistory.get(s.pubkey);
+    let qtyAtDate = qty;
+    let qtyMethod = "Today's balance (includes staking rewards earned after the date)";
+    if (sh?.createdAfter) {
+      qtyAtDate = 0;
+      qtyMethod = "Created after the date";
+    } else if (sh?.complete && sh.deltaLamports !== 0) {
+      qtyAtDate = Math.max(0, (s.account.lamports - sh.deltaLamports) / LAMPORTS_PER_SOL);
+      qtyMethod = "Today's balance with later withdrawals and transfers reversed (staking rewards since are included)";
+    }
     holdings.push(
       baseHolding({
         key: `stake:${s.pubkey}`,
@@ -414,8 +457,8 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
         accounts: [s.pubkey],
         decimals: 9,
         quantity: qty,
-        quantityAtDate: qty,
-        quantityAtDateMethod: "Today's balance (includes staking rewards earned after the date)",
+        quantityAtDate: qtyAtDate,
+        quantityAtDateMethod: qtyMethod,
         priceNow: { usd: Number.isFinite(solNow) ? solNow : null, source: "coingecko-simple-price", at: solNowAt },
         changes: [],
         changesIncomplete: false,
@@ -435,7 +478,7 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
     );
   }
   if (stakeRes.v.length > 0) {
-    caveats.push("Staked SOL is shown at today's balance on both dates. That balance includes staking rewards added after the date of death, which an adviser may treat separately.");
+    caveats.push("Staked SOL on the date of death includes the staking rewards added since (rewards are not transactions, so they cannot be reversed); an adviser may treat those rewards separately.");
   }
 
   const fungibleHoldingFor = (mint: string, program: FungibleAgg["program"], accounts: string[], rawNow: bigint, decimals: number, extra: Partial<FungibleAgg>) => {
@@ -509,6 +552,12 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
     const h = fungibleHoldingFor(g.mint, "spl-token", [], BigInt(0), g.decimals, {});
     h.quantityAtDate = history.complete ? toUi(g.rawAtDate, g.decimals) : null;
     h.quantityAtDateMethod = "No longer in the wallet: sent out or closed after the date";
+    if (g.decimals === 0 && g.rawAtDate === BigInt(1)) {
+      // Most likely a collectible that left the wallet; its collection price is not looked up.
+      h.kind = "nft";
+      h.name = h.name.startsWith("Unknown token") ? `Collectible ${short(g.mint)}` : h.name;
+      h.quantityAtDateMethod = "No longer in the wallet: this collectible was sent out after the date; its value on the date is not estimated";
+    }
     holdings.push(h);
   }
 
@@ -517,7 +566,7 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
   for (const f of nftCandidates) {
     const md = metadata.get(f.mint);
     const collAddr = md?.collection?.key ?? null;
-    const cgId = nftIdFor(collAddr, Boolean(md?.collection?.verified));
+    const cgId = nftIdFor(collAddr, Boolean(md?.collection?.verified), md?.symbol ?? "");
     if (cgId) nftCollectionIds.add(cgId);
     const delta = history.tokenDeltaRaw.get(f.mint) ?? BigInt(0);
     holdings.push(
@@ -552,7 +601,7 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
   // is unknown for them; their names and collection status still drive the spam check.
   for (const a of dasAssets) {
     const coll = a.grouping?.find((g) => g.group_key === "collection");
-    const cgId = coll ? nftIdFor(coll.group_value, coll.verified !== false) : null;
+    const cgId = coll ? nftIdFor(coll.group_value, coll.verified === true, a.content?.metadata?.symbol ?? "") : null;
     if (cgId) nftCollectionIds.add(cgId);
     holdings.push(
       baseHolding({
@@ -565,8 +614,8 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
         accounts: [],
         decimals: 0,
         quantity: 1,
-        quantityAtDate: 1,
-        quantityAtDateMethod: "Today's quantity (history of compressed collectibles is not rebuilt)",
+        quantityAtDate: null,
+        quantityAtDateMethod: "Unknown: the history of compressed collectibles is not rebuilt, so it is left out of the total for the date",
         priceNow: { usd: null, source: "none", at: null },
         changes: [],
         changesIncomplete: true,
@@ -574,7 +623,7 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
         nft: {
           collectionName: coll?.collection_metadata?.name ?? null,
           collectionAddress: coll?.group_value ?? null,
-          collectionVerified: coll ? coll.verified !== false : false,
+          collectionVerified: coll?.verified === true,
           compressed: Boolean(a.compression?.compressed),
           coingeckoNftId: cgId,
         },
@@ -610,6 +659,9 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
   yield { type: "progress", step: `Looking up prices on ${dodLabel}`, detail: "CoinGecko price history" };
   const dateLimit = limiter(cgMode() === "pro" ? 6 : 1);
   const endMs = (cutoffUnix + 1) * 1000;
+  // Leave room inside a 60-second serverless limit: later lookups are skipped and reported.
+  const priceDeadline = startedAt + 50_000;
+  let dateLookupTimedOut = false;
   const solChart = await coinChartRange(SOL_COINGECKO_ID, dayStartUnix, cutoffUnix + 3600).catch(() => [] as Array<[number, number]>);
   const solPoint = pickAtOrBefore(solChart, endMs);
   const solAtDatePrice: PricePoint = solPoint
@@ -626,6 +678,11 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
   await Promise.all(
     holdings.map((h) =>
       dateLimit(async () => {
+        if (Date.now() > priceDeadline && h.kind !== "sol" && h.kind !== "stake" && h.mint !== WSOL_MINT) {
+          dateLookupTimedOut = true;
+          h.priceAtDate = { usd: null, source: "none", at: null, note: "Not looked up: the lookup ran out of time. Run it again to fill this in." };
+          return;
+        }
         if (h.kind === "sol" || h.kind === "stake" || h.mint === WSOL_MINT) {
           h.priceAtDate = solAtDatePrice;
           return;
@@ -808,6 +865,17 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
     h.group = out.group;
     h.reasons = out.reasons;
     h.flags = out.flags;
+    // A stake account this wallet can manage but not withdraw from: the SOL may belong to whoever
+    // holds the withdraw authority, so it is listed but not counted in the estate's totals.
+    if (h.kind === "stake" && h.stake && !h.stake.walletCanWithdraw) {
+      h.group = "hard";
+      h.reasons = [
+        "This wallet can manage the staking of this SOL, but a different address controls withdrawals, so the SOL may not belong to the estate. It is listed but not counted in the totals.",
+      ];
+      h.valueNow = null;
+      h.valueAtDate = null;
+      (h as Holding & { _excluded?: boolean })._excluded = true;
+    }
     delete internal._onchain;
     delete internal._hasDelegate;
     delete internal._extensions;
@@ -824,21 +892,31 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
     spam: { now: 0, atDate: 0, count: 0 },
   };
   let unpriced = 0;
+  let unpricedAtDate = 0;
   for (const h of holdings) {
     const g = byGroup[h.group];
     g.count++;
     // Spam is counted but never valued: its "price" is usually a manipulated pool.
     if (h.group === "spam") continue;
+    const excluded = Boolean((h as Holding & { _excluded?: boolean })._excluded);
+    delete (h as Holding & { _excluded?: boolean })._excluded;
+    if (excluded) continue;
     if (h.group === "hard" && h.sale?.usd !== null && h.sale?.usd !== undefined) g.now += h.sale.usd;
     else g.now += h.valueNow ?? 0;
     g.atDate += h.valueAtDate ?? 0;
-    if (h.valueNow === null) unpriced++;
+    if (h.valueNow === null && h.quantity > 0) unpriced++;
+    // Held on the date (or of unknown quantity then) but without a price for that day: not in the total.
+    if (h.valueAtDate === null && (h.quantityAtDate === null || h.quantityAtDate > 0)) unpricedAtDate++;
   }
+  const solHeld = holdings.find((h) => h.kind === "sol");
+  const solUnpricedOnDate = solHeld !== undefined && (solHeld.quantityAtDate ?? 0) > 0 && solHeld.priceAtDate.usd === null;
   const reclaimableRentSol = emptyAccounts.filter((e) => e.closable).reduce((s, e) => s + e.lamports, 0) / LAMPORTS_PER_SOL;
 
   const refusals = refusedFamilies();
   if (refusals.includes("token-ohlcv")) caveats.push("CoinGecko's token price-history endpoint is not available with the current key; date-of-death prices for unlisted tokens came from each token's main pool instead.");
   if (cgMode() === "keyless") caveats.push("Running without a CoinGecko API key (development mode): some CoinGecko data was not available.");
+  if (dateLookupTimedOut) caveats.push("Some prices for the date of death were not looked up because the lookup ran out of time; those items are left out of the total for that date. Running the lookup again usually fills them in.");
+  if (unpricedAtDate > 0) caveats.push(`${unpricedAtDate} item${unpricedAtDate === 1 ? " has" : "s have"} no price for the date of death and ${unpricedAtDate === 1 ? "is" : "are"} left out of the total for that date.`);
 
   const sources: ScanSource[] = [
     { name: "CoinGecko API: prices, price history, token security and liquidity", url: "https://www.coingecko.com/en/api", used: true },
@@ -866,11 +944,13 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
       byGroup,
       reclaimableRentSol,
       unpricedCount: unpriced,
+      unpricedAtDateCount: unpricedAtDate,
     },
     epoch,
     caveats: [...new Set(caveats)],
     sources,
-    pricesIncomplete: priceLookupFailed.size > 0 || simpleFailed,
+    pricesIncomplete: priceLookupFailed.size > 0 || simpleFailed || solUnpricedOnDate || dateLookupTimedOut,
+    rebuild: { complete: history.complete, method: history.method, reason: history.incompleteReason },
     ownerActivityAfterDate: {
       signedByOwner: history.signedByOwner.length,
       total: history.totalTransactions,

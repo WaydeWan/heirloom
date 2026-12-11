@@ -236,7 +236,9 @@ export function classify(input: ClassifyInput): ClassifyOutput {
   // "Spam or scam" needs a sign of bait or deception (a strong flag). A token that is merely
   // worthless and unrequested, with no bait, goes to "hard to sell" instead: deposit receipts,
   // locked tokens and dead projects look like that too, and calling them scams would mislead.
-  const junkCollectible = input.kind === "nft" && has("unverified-nft-collection") && (has("arrived-after-date") || input.nft?.compressed === true);
+  // An unverified, untracked collectible that arrived unrequested is junk. Being compressed alone is
+  // not enough: families also mint compressed keepsakes.
+  const junkCollectible = input.kind === "nft" && has("unverified-nft-collection") && has("arrived-after-date");
   if (strong.length > 0 || junkCollectible) {
     const lead = strong[0] ?? flags.find((f) => f.code === "arrived-after-date") ?? flags[0];
     const reasons = [
@@ -292,6 +294,18 @@ export function classify(input: ClassifyInput): ClassifyOutput {
       reasons: [
         `No market price found, so its value is unknown and it is listed without a value. ${receipt}`,
         ...flags.filter((f) => f.code !== "no-market").map((f) => f.text),
+      ],
+      flags,
+    };
+  }
+
+  // 3c. Frozen by the issuer: it has a value, but it cannot be moved or sold until unfrozen.
+  if (input.frozen) {
+    return {
+      group: "hard",
+      reasons: [
+        "The token's issuer has frozen this holding, so it cannot be moved or sold until they unfreeze it. Contact the issuer; it is valued at the market price meanwhile.",
+        ...flags.filter((f) => f.code !== "frozen-account").map((f) => f.text),
       ],
       flags,
     };

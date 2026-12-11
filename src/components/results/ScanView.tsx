@@ -78,7 +78,9 @@ export function ScanView({ address, date, isSample }: { address: string; date: s
   }
 
   if (!result) return <Progress phases={phases} address={address} date={date} />;
-  return <Results r={result} isSample={isSample || Boolean(sample)} sampleNote={sample?.note} />;
+  // Only the listed sample addresses are labelled as samples, whatever the URL says.
+  void isSample;
+  return <Results r={result} isSample={Boolean(sample)} sampleNote={sample?.note} />;
 }
 
 function Progress({ phases, address, date }: { phases: Phase[]; address: string; date: string }) {
@@ -187,9 +189,34 @@ function Results({ r, isSample, sampleNote }: { r: ScanResult; isSample: boolean
       </section>
 
       <section className="mt-6 grid gap-4 md:grid-cols-2">
-        <BigNumber label={`Worth on ${dodLabel}`} value={r.totals.valueAtDate} note="Value as of the date of death (end of day, UTC), excluding spam." />
+        <BigNumber
+          label={`Worth on ${dodLabel}`}
+          value={r.totals.valueAtDate}
+          note={[
+            r.rebuild.complete
+              ? "Value at the end of that day (UTC), from the quantities held then, excluding spam."
+              : "Approximate: the wallet's history could not be fully rebuilt, so today's quantities are used. Excludes spam.",
+            r.totals.unpricedAtDateCount > 0
+              ? `${r.totals.unpricedAtDateCount} item${r.totals.unpricedAtDateCount === 1 ? "" : "s"} without a price for that day ${r.totals.unpricedAtDateCount === 1 ? "is" : "are"} not included.`
+              : "",
+          ]
+            .filter(Boolean)
+            .join(" ")}
+        />
         <BigNumber label="Worth today" value={r.totals.valueNow} note="Today's prices, using realistic sale values for hard-to-sell items, excluding spam." />
       </section>
+
+      <p className="mt-2 text-xs text-muted">
+        Prices: data provided by{" "}
+        <a className="underline underline-offset-2" href="https://www.coingecko.com/en/api" target="_blank" rel="noreferrer">
+          CoinGecko
+        </a>
+        ; on-chain data provided by{" "}
+        <a className="underline underline-offset-2" href="https://www.geckoterminal.com" target="_blank" rel="noreferrer">
+          GeckoTerminal
+        </a>
+        .
+      </p>
 
       <section className="mt-4 grid gap-3 sm:grid-cols-3">
         {groups.map((g) => {
@@ -206,6 +233,14 @@ function Results({ r, isSample, sampleNote }: { r: ScanResult; isSample: boolean
           );
         })}
       </section>
+
+      {r.inputName && (
+        <section className="mt-6">
+          <Alert tone="accent" title={`Looked up ${r.inputName}`}>
+            Heirloom used the wallet that owns {r.inputName} today. If the name changed hands after {dodLabel}, enter the wallet address itself instead.
+          </Alert>
+        </section>
+      )}
 
       {r.pricesIncomplete && (
         <section className="mt-6">
@@ -315,7 +350,11 @@ function Results({ r, isSample, sampleNote }: { r: ScanResult; isSample: boolean
         <div>
           <h3 className="font-medium text-ink">How these numbers were made</h3>
           <ul className="mt-2 list-disc space-y-1 pl-5">
-            <li>Quantities on {dodLabel} are rebuilt from the wallet&apos;s transactions after that date.</li>
+            <li>
+              {r.rebuild.complete
+                ? `Quantities on ${dodLabel} are rebuilt from the wallet's transactions after that date.`
+                : `Quantities on ${dodLabel} could not be fully rebuilt; today's quantities are used where noted.`}
+            </li>
             <li>Prices on the date are the last CoinGecko price before midnight UTC at the end of that day.</li>
             {r.caveats.map((c) => (
               <li key={c}>{c}</li>

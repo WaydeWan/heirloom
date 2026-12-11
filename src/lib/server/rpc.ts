@@ -105,17 +105,27 @@ export interface ParsedTokenAccount {
 }
 
 export async function getTokenAccounts(owner: string, programId: string): Promise<ParsedTokenAccount[]> {
-  const res = await rpc<{ value: ParsedTokenAccount[] }>("getTokenAccountsByOwner", [
+  return (await getTokenAccountsAt(owner, programId)).value;
+}
+
+/** Token accounts plus the slot the RPC read them at. */
+export async function getTokenAccountsAt(owner: string, programId: string): Promise<{ value: ParsedTokenAccount[]; slot: number }> {
+  const res = await rpc<{ context: { slot: number }; value: ParsedTokenAccount[] }>("getTokenAccountsByOwner", [
     owner,
     { programId },
     { encoding: "jsonParsed", commitment: "confirmed" },
   ]);
-  return res.value;
+  return { value: res.value, slot: res.context.slot };
 }
 
 export async function getBalanceLamports(address: string): Promise<number> {
-  const res = await rpc<{ value: number }>("getBalance", [address, { commitment: "confirmed" }]);
-  return res.value;
+  return (await getBalanceAt(address)).value;
+}
+
+/** SOL balance plus the slot the RPC read it at. */
+export async function getBalanceAt(address: string): Promise<{ value: number; slot: number }> {
+  const res = await rpc<{ context: { slot: number }; value: number }>("getBalance", [address, { commitment: "confirmed" }]);
+  return { value: res.value, slot: res.context.slot };
 }
 
 export interface ParsedStakeAccount {
@@ -237,7 +247,7 @@ export async function getSignaturesSince(
   address: string,
   sinceUnix: number,
   max: number,
-): Promise<{ items: SignatureInfo[]; complete: boolean }> {
+): Promise<{ items: SignatureInfo[]; complete: boolean; reachedOlder: boolean }> {
   const items: SignatureInfo[] = [];
   let before: string | undefined;
   const pageSize = Math.min(1000, Math.max(10, max));
@@ -247,11 +257,11 @@ export async function getSignaturesSince(
       { limit: pageSize, commitment: "confirmed", ...(before ? { before } : {}) },
     ]);
     for (const s of page) {
-      if (s.blockTime !== null && s.blockTime <= sinceUnix) return { items, complete: true };
+      if (s.blockTime !== null && s.blockTime <= sinceUnix) return { items, complete: true, reachedOlder: true };
       items.push(s);
-      if (items.length >= max) return { items, complete: false };
+      if (items.length >= max) return { items, complete: false, reachedOlder: false };
     }
-    if (page.length < pageSize) return { items, complete: true };
+    if (page.length < pageSize) return { items, complete: true, reachedOlder: false };
     before = page[page.length - 1].signature;
   }
 }

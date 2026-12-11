@@ -30,7 +30,7 @@ Screenshots use the sample wallet: the public treasury of a Solana DAO, not a pe
    - *Spam or scam, don't touch*: links and bait words in names, copies of CoinGecko-listed tokens (including look-alike letters from other alphabets and invisible characters), CoinGecko honeypot flags, worthless tokens that arrived after the date of death.
 5. **A printable estate report** (print-styled page, save as PDF) and a **CSV** for the accountant.
 6. **A next-steps checklist** in plain words: unstaking, deposits to reclaim, spam to leave alone, records to keep, other wallets to look for. Sources for each fact: [docs/checklist-facts.md](docs/checklist-facts.md).
-7. **Optional clean-up.** A read-only mainnet simulation of closing the empty accounts and burning the spam ("would return 0.0203 SOL; 1 of 1 transactions would succeed"), and a devnet practice flow where a connected wallet signs the real close and burn transactions.
+7. **Optional clean-up.** A read-only mainnet preview builds the transactions that would close the empty accounts and burn the spam and runs them through Solana's transaction simulator (it reports whether each would succeed and how much SOL would come back; nothing is signed or sent). A devnet practice flow lets a connected wallet sign the real close and burn transactions.
 
 ## How the CoinGecko API is used
 
@@ -39,7 +39,7 @@ CoinGecko data drives every value, every "hard to sell" estimate and most spam s
 | What Heirloom needs | CoinGecko endpoint |
 |---|---|
 | Today's price, total liquidity and the most liquid pool (with its token balances) for every token in the wallet | `GET /onchain/networks/solana/tokens/multi/{addresses}?include=top_pools&include_composition=true` |
-| Wallet holdings with USD value and liquidity, as a cross-check (Analyst plan) | `GET /onchain/wallets/{address}/balances?networks=solana` |
+| Wallet holdings with USD value and liquidity, used to fill in names and prices missing from the on-chain token data (Analyst plan) | `GET /onchain/wallets/{address}/balances?networks=solana` |
 | Tokens that arrived in existing token accounts after the date of death, for the rebuild (Analyst plan) | `GET /onchain/networks/solana/wallets/{address}/transfers` (30-day windows) |
 | Today's price of listed coins (SOL, USDC, JUP, ...) | `GET /simple/price` |
 | Price on the date of death for listed coins (last hourly price before the end of the day), cross-checked against the on-chain daily close | `GET /coins/{id}/market_chart/range` + `GET /onchain/networks/solana/tokens/{address}/ohlcv/day` |
@@ -66,7 +66,7 @@ Both numbers reproduce from the scripts and data in this repo ([docs/measurement
 
 ## Run it locally
 
-Requirements: Node.js 20.9 or newer.
+Requirements: Node.js 22.12 or newer (developed and tested on Node 24).
 
 ```bash
 npm install
@@ -96,7 +96,7 @@ node --conditions=react-server --import tsx scripts/scan-cli.ts <address> <YYYY-
 ## Safety and privacy
 
 - Heirloom never asks for, accepts or stores a recovery phrase or private key. If one is pasted into the address field, it is cleared and the user is warned.
-- No accounts and no database. Results stay in server memory for up to ten minutes (so the report loads quickly) and in the browser tab.
+- No accounts and no database. The server keeps a result in memory for about ten minutes (so the report loads quickly); the browser keeps it in the open tab.
 - API keys are read only on the server. The public API routes validate input and are rate-limited per IP.
 - Token images are not loaded for items flagged as spam.
 

@@ -27,6 +27,10 @@ export interface HistoryInput {
   txBudget: number;
   /** Stop starting new requests after this time (ms since epoch). */
   deadline: number;
+  /** The slot the current balances were read at: later transactions are not part of them. */
+  snapshotSlot: number;
+  /** True when some token accounts were left out of `tokenAccounts` (too many to read). */
+  accountsTruncated?: boolean;
   /** CoinGecko wallet transfers for a time window, when the plan allows it. */
   transfers?: (fromIso: string, toIso: string) => Promise<{ items: WalletTransfer[]; complete: boolean }>;
 }
@@ -47,14 +51,59 @@ export interface HistoryResult {
   method: "rpc+coingecko-transfers" | "rpc";
 }
 
+export interface StakeHistory {
+  /** The stake account did not exist yet at the end of the date. */
+  createdAfter: boolean;
+  /** Net lamport change from transactions after the date (withdrawals, splits, merges). Rewards are not transactions. */
+  deltaLamports: number;
+  complete: boolean;
+}
+
+/** What happened to each stake account after the date: was it created later, and what moved in or out. */
+export async function rebuildStakeAccounts(accounts: string[], cutoffUnix: number, snapshotSlot: number, deadline: number): Promise<Map<string, StakeHistory>> {
+  const out = new Map<string, StakeHistory>();
+  const lim = limiter(3);
+  await Promise.all(
+    accounts.slice(0, 20).map((acct) =>
+      lim(async () => {
+        if (Date.now() > deadline) return out.set(acct, { createdAfter: false, deltaLamports: 0, complete: false });
+        try {
+          const list = await getSignaturesSince(acct, cutoffUnix, 30);
+          const sigs = list.items.filter((s) => s.slot <= snapshotSlot);
+          let delta = 0;
+          let complete = list.complete;
+          for (const s of sigs) {
+            if (Date.now() > deadline) {
+              complete = false;
+              break;
+            }
+            const tx = await getParsedTransaction(s.signature);
+            if (!tx?.meta) {
+              complete = false;
+              continue;
+            }
+            const i = tx.transaction.message.accountKeys.findIndex((k) => k.pubkey === acct);
+            if (i >= 0) delta += (tx.meta.postBalances[i] ?? 0) - (tx.meta.preBalances[i] ?? 0);
+          }
+          out.set(acct, { createdAfter: list.complete && !list.reachedOlder, deltaLamports: delta, complete });
+        } catch {
+          out.set(acct, { createdAfter: false, deltaLamports: 0, complete: false });
+        }
+      }),
+    ),
+  );
+  return out;
+}
+
 export async function rebuildSince(input: HistoryInput): Promise<HistoryResult> {
-  const { owner, cutoffUnix, deadline } = input;
+  const { owner, cutoffUnix, deadline, snapshotSlot } = input;
   let complete = true;
   let incompleteReason: HistoryResult["incompleteReason"] = null;
   const fail = (why: NonNullable<HistoryResult["incompleteReason"]>) => {
     complete = false;
     if (!incompleteReason) incompleteReason = why;
   };
+  if (input.accountsTruncated && !input.transfers) fail("too-much-activity");
   const timeLeft = () => Date.now() < deadline;
 
   // 1. Signature lists after the cutoff.
@@ -102,11 +151,14 @@ export async function rebuildSince(input: HistoryInput): Promise<HistoryResult> 
     for (const r of results) {
       if (!r!.complete) fail(timeLeft() ? "too-much-activity" : "time-limit");
       for (const t of r!.items) {
-        const k = `${t.tx_hash}|${t.token_address}|${t.direction}|${t.amount_raw}`;
+        // Windows share a boundary minute, so the same transfer can come back twice.
+        const k = t.id ?? `${t.tx_hash}|${t.token_address}|${t.direction}|${t.amount_raw}|${t.from_address}|${t.to_address}`;
         if (keys.has(k)) continue;
         keys.add(k);
-        // Only transfers after the end of the date of death count.
-        if (Date.parse(t.block_timestamp) / 1000 > cutoffUnix) out.push(t);
+        // Only transfers after the end of the date of death, and not newer than the balances, count.
+        if (Date.parse(t.block_timestamp) / 1000 <= cutoffUnix) continue;
+        if (t.block_number !== undefined && t.block_number > snapshotSlot) continue;
+        out.push(t);
       }
     }
     return out;
@@ -120,8 +172,9 @@ export async function rebuildSince(input: HistoryInput): Promise<HistoryResult> 
   const sigs = new Map<string, number | null>();
   for (const l of [ownerList, ...accountLists]) {
     if (!l.complete) fail(timeLeft() ? "too-much-activity" : "time-limit");
-    // Failed transactions are kept: they can still charge the wallet a fee.
-    for (const s of l.items) sigs.set(s.signature, s.blockTime);
+    // Failed transactions are kept: they can still charge the wallet a fee. Transactions newer
+    // than the balance snapshot are skipped: the balances read do not include them yet.
+    for (const s of l.items) if (s.slot <= snapshotSlot) sigs.set(s.signature, s.blockTime);
   }
   const transferTxs = new Set((transfers ?? []).filter((t) => t.token_address !== SYSTEM_PROGRAM).map((t) => t.tx_hash));
   const totalTransactions = new Set([...sigs.keys(), ...transferTxs]).size;
@@ -172,7 +225,11 @@ export async function rebuildSince(input: HistoryInput): Promise<HistoryResult> 
   const seen = new Set<string>();
 
   for (const { sig, tx } of txs) {
-    if (!tx || !tx.meta) continue;
+    if (!tx || !tx.meta) {
+      // A listed transaction the RPC could not return: its changes are unknown.
+      fail("lookup-failed");
+      continue;
+    }
     seen.add(sig);
     const at = tx.blockTime ? new Date(tx.blockTime * 1000).toISOString() : "";
     const keys = tx.transaction.message.accountKeys;

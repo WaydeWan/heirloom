@@ -49,7 +49,7 @@ export function HoldingRow({ h, epochEndsInHours, dodLabel }: { h: Holding; epoc
         {h.kind === "stake" && h.stake && (
           <p className="text-ink/90">
             {stakeStatusText(h.stake, epochEndsInHours)}
-            {h.stake.lockedUntil ? ` It is locked until ${h.stake.lockedUntil}.` : ""}
+            {h.stake.lockedUntil && h.stake.state !== "inactive" && h.stake.state !== "not-delegated" ? ` It is locked until ${h.stake.lockedUntil}.` : ""}
             {!h.stake.walletCanWithdraw ? " Note: another address is the withdraw authority for this account." : ""}
           </p>
         )}

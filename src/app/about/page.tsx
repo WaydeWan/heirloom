@@ -58,11 +58,31 @@ export default function About() {
         is a practice feature on Solana devnet in this version.
       </p>
 
+      <h2 id="accuracy" className="mt-8 font-serif text-2xl font-semibold">How accurate is it?</h2>
+      <ul className="mt-2 list-disc space-y-2 pl-6">
+        <li>
+          <strong>Prices on the date of death.</strong> For 21 Solana tokens that also trade on Coinbase or Kraken, on 45 dates from January 2025 to
+          November 2026 (933 checks), Heirloom&apos;s end-of-day price was within 1% of the exchange&apos;s closing price 95% of the time and within 5% 99%
+          of the time.
+        </li>
+        <li>
+          <strong>False alarms.</strong> Of the 3,842 tokens Jupiter has verified as genuine, Heirloom calls one &quot;spam or scam&quot;. Every spam label
+          shows the reasons behind it.
+        </li>
+      </ul>
+      <p className="mt-2 text-sm text-muted">
+        Method, raw data and caveats:{" "}
+        <a className="underline underline-offset-2" href="https://github.com/WaydeWan/heirloom/blob/main/docs/measurements.md" target="_blank" rel="noreferrer">
+          docs/measurements.md
+        </a>
+        .
+      </p>
+
       <h2 id="privacy" className="mt-8 font-serif text-2xl font-semibold">Privacy</h2>
       <p className="mt-2">
         Heirloom has no accounts and no database. A lookup sends the wallet address and date to Heirloom&apos;s server, which reads public blockchain data
-        and market data and returns the result. Results are kept in memory for up to ten minutes so that the printable report loads quickly, and in your
-        browser tab until you close it.
+        and market data and returns the result. The server keeps the result in memory for about ten minutes so that the printable report loads quickly
+        (it is dropped after that, or when the server restarts), and your browser keeps it in this tab until you close it.
       </p>
 
       <h2 className="mt-8 font-serif text-2xl font-semibold">Limits</h2>

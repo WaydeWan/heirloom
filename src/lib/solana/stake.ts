@@ -49,9 +49,13 @@ export function stakeStatusText(info: StakeInfo, epochEndsInHours: number | null
     case "deactivating":
       return "Unstaking is already under way. The SOL can usually be withdrawn " + when + ".";
     case "inactive":
-      return "Not staked any more. The SOL can be withdrawn now by whoever controls the withdraw key.";
+      return info.lockedUntil
+        ? `Not staked any more, but locked until ${info.lockedUntil}; it can be withdrawn after that.`
+        : "Not staked any more. The SOL can be withdrawn now by whoever controls the withdraw key.";
     case "not-delegated":
-      return "Set up for staking but never delegated to a validator. The SOL can be withdrawn now.";
+      return info.lockedUntil
+        ? `Never delegated to a validator, but locked until ${info.lockedUntil}; it can be withdrawn after that.`
+        : "Set up for staking but never delegated to a validator. The SOL can be withdrawn now.";
   }
 }
 

@@ -35,10 +35,16 @@ export function rateLimit(key: string, max: number, windowMs: number): { ok: boo
   return { ok: true, retryAfterSec: 0 };
 }
 
+/**
+ * The client's IP for rate limiting. On Vercel these headers are set by the platform's edge
+ * (client-supplied values are overwritten); behind another proxy, make sure it does the same.
+ */
 export function clientIp(req: Request): string {
+  const real = req.headers.get("x-real-ip");
+  if (real) return real.trim();
   const xff = req.headers.get("x-forwarded-for");
   if (xff) return xff.split(",")[0].trim();
-  return req.headers.get("x-real-ip") ?? "local";
+  return "local";
 }
 
 let running = 0;

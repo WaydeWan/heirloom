@@ -2,16 +2,16 @@
 
 import dynamic from "next/dynamic";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
-import { LAMPORTS_PER_SOL, PublicKey, type ParsedAccountData, type VersionedTransaction } from "@solana/web3.js";
+import { LAMPORTS_PER_SOL, PublicKey, type ParsedAccountData, type TransactionInstruction } from "@solana/web3.js";
 import { useCallback, useEffect, useState } from "react";
 import { nameFlags } from "@/lib/classify";
 import { checkLookalike } from "@/lib/lookalike";
 import { shortAddr } from "@/lib/format";
-import { batchItems, buildTransaction, lamportsReturned, type CleanupItem } from "@/lib/solana/cleanupTx";
+import { batchItems, instructionsFor, lamportsReturned, type CleanupItem } from "@/lib/solana/cleanupTx";
 import { TOKEN_2022_PROGRAM, TOKEN_PROGRAM } from "@/lib/solana/constants";
-import { buildPracticeKit } from "@/lib/solana/practiceKit";
+import { buildPracticeKit, toTransaction } from "@/lib/solana/practiceKit";
 import type { ScanResult } from "@/lib/types";
-import { WalletProviders } from "@/components/wallet/WalletProviders";
+import { DEVNET_GENESIS_HASH, WalletProviders } from "@/components/wallet/WalletProviders";
 
 const WalletMultiButton = dynamic(() => import("@solana/wallet-adapter-react-ui").then((m) => m.WalletMultiButton), { ssr: false });
 
@@ -52,6 +52,8 @@ export function CleanupView({ address }: { address: string | null }) {
 
 interface SimResponse {
   items?: number;
+  notSimulated?: number;
+  programControlled?: boolean;
   closeOnly?: number;
   burn?: number;
   lamports?: number;
@@ -59,19 +61,20 @@ interface SimResponse {
   error?: string;
 }
 
+/** Spam token accounts from the most recent scan of this wallet in this browser tab, if any. */
 function spamAccountsFromCache(address: string): string[] {
+  let latest: ScanResult | null = null;
   try {
     for (let i = 0; i < sessionStorage.length; i++) {
       const k = sessionStorage.key(i) ?? "";
       if (!k.startsWith(`heirloom:scan:${address}|`)) continue;
       const r = JSON.parse(sessionStorage.getItem(k) ?? "null") as ScanResult | null;
-      if (!r) continue;
-      return r.holdings.filter((h) => h.group === "spam" && h.kind === "token").flatMap((h) => h.accounts);
+      if (r && (!latest || r.generatedAt > latest.generatedAt)) latest = r;
     }
   } catch {
     /* ignore */
   }
-  return [];
+  return latest ? latest.holdings.filter((h) => h.group === "spam" && h.kind === "token").flatMap((h) => h.accounts) : [];
 }
 
 function MainnetPreview({ address }: { address: string }) {
@@ -124,6 +127,7 @@ function MainnetPreview({ address }: { address: string }) {
               </p>
               <p className={okTx === allTx ? "text-value" : "text-hard"}>
                 Solana&apos;s simulator ran {allTx} transaction{allTx === 1 ? "" : "s"} just now: {okTx} would succeed.
+                {(res.notSimulated ?? 0) > 0 ? ` ${res.notSimulated} more accounts were not simulated in this preview.` : ""}
               </p>
               {res.transactions
                 ?.filter((t) => !t.ok)
@@ -133,10 +137,17 @@ function MainnetPreview({ address }: { address: string }) {
                     {explainSimError(t.error)}
                   </p>
                 ))}
-              <p className="text-sm text-muted">
-                To carry it out, the person who controls the wallet would connect it here and approve the transactions. This version keeps signing to devnet, the
-                practice network below.
-              </p>
+              {res.programControlled ? (
+                <p className="text-sm text-muted">
+                  This address is controlled by a program (for example a DAO&apos;s governance or a vault), not by a personal key, so a clean-up would have to be
+                  approved through that program. The simulation shows the transactions themselves are valid.
+                </p>
+              ) : (
+                <p className="text-sm text-muted">
+                  To carry it out, whoever controls the wallet signs these transactions in their own wallet app. In this version Heirloom signs only on devnet,
+                  the practice network below.
+                </p>
+              )}
             </>
           )}
         </div>
@@ -223,19 +234,36 @@ function DevnetPractice() {
     }
   }, [connected, refresh]);
 
-  async function sendAll(txs: VersionedTransaction[], label: string) {
-    for (let i = 0; i < txs.length; i++) {
-      const tx = txs[i];
-      const sim = await connection.simulateTransaction(tx, { sigVerify: false, replaceRecentBlockhash: true });
+  /** Refuses to send anything unless the connection really is Solana devnet. */
+  async function onDevnet(): Promise<boolean> {
+    try {
+      if ((await connection.getGenesisHash()) === DEVNET_GENESIS_HASH) return true;
+    } catch {
+      /* fall through */
+    }
+    say("Stopped: the connection is not Solana devnet, so nothing was sent.", { tone: "bad" });
+    return false;
+  }
+
+  async function sendAll(groups: TransactionInstruction[][], label: string) {
+    if (!publicKey || !(await onDevnet())) return false;
+    for (let i = 0; i < groups.length; i++) {
+      // Each transaction gets a fresh blockhash right before it is simulated and signed.
+      const latest = await connection.getLatestBlockhash("confirmed");
+      const tx = toTransaction(publicKey, groups[i], latest.blockhash);
+      const sim = await connection.simulateTransaction(tx, { sigVerify: false });
       if (sim.value.err) {
-        say(`${label} ${i + 1}/${txs.length}: simulation failed. ${explainSimError(JSON.stringify(sim.value.err))}`, { tone: "bad" });
+        say(`${label} ${i + 1}/${groups.length}: simulation failed. ${explainSimError(JSON.stringify(sim.value.err))}`, { tone: "bad" });
         return false;
       }
-      say(`${label} ${i + 1}/${txs.length}: simulation passed. Please approve it in your wallet.`);
-      const latest = await connection.getLatestBlockhash("confirmed");
+      say(`${label} ${i + 1}/${groups.length}: simulation passed. Please approve it in your wallet.`);
       const sig = await sendTransaction(tx, connection);
-      await connection.confirmTransaction({ signature: sig, blockhash: latest.blockhash, lastValidBlockHeight: latest.lastValidBlockHeight }, "confirmed");
-      say(`${label} ${i + 1}/${txs.length}: confirmed on devnet.`, { sig, tone: "ok" });
+      const conf = await connection.confirmTransaction({ signature: sig, blockhash: latest.blockhash, lastValidBlockHeight: latest.lastValidBlockHeight }, "confirmed");
+      if (conf.value.err) {
+        say(`${label} ${i + 1}/${groups.length}: the transaction failed on devnet. ${explainSimError(JSON.stringify(conf.value.err))}`, { sig, tone: "bad" });
+        return false;
+      }
+      say(`${label} ${i + 1}/${groups.length}: confirmed on devnet.`, { sig, tone: "ok" });
     }
     return true;
   }
@@ -258,9 +286,8 @@ function DevnetPractice() {
     if (chosen.length === 0) return;
     setBusy("Cleaning up…");
     try {
-      const { blockhash } = await connection.getLatestBlockhash("confirmed");
-      const txs = batchItems(chosen).map((b) => buildTransaction(publicKey, b, blockhash));
-      const ok = await sendAll(txs, "Clean-up");
+      const groups = batchItems(chosen).map((b) => b.flatMap((it) => instructionsFor(publicKey, it)));
+      const ok = await sendAll(groups, "Clean-up");
       if (ok) say(`Done. ${(lamportsReturned(chosen) / LAMPORTS_PER_SOL).toFixed(6)} SOL of deposits went back to the wallet.`, { tone: "ok" });
       await refresh();
     } catch (e) {

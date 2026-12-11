@@ -41,6 +41,7 @@ export async function runScan(address: string, date: string, onEvent: (ev: ScanE
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buf = "";
+  let sawEnd = false;
   for (;;) {
     const { value, done } = await reader.read();
     if (done) break;
@@ -51,17 +52,23 @@ export async function runScan(address: string, date: string, onEvent: (ev: ScanE
       buf = buf.slice(nl + 1);
       if (!line) continue;
       try {
-        onEvent(JSON.parse(line) as ScanEvent);
+        const ev = JSON.parse(line) as ScanEvent;
+        if (ev.type !== "progress") sawEnd = true;
+        onEvent(ev);
       } catch {
         /* ignore partial lines */
       }
     }
   }
+  let finished = false;
   if (buf.trim()) {
     try {
-      onEvent(JSON.parse(buf.trim()) as ScanEvent);
+      const ev = JSON.parse(buf.trim()) as ScanEvent;
+      onEvent(ev);
+      finished = ev.type !== "progress";
     } catch {
       /* ignore */
     }
   }
+  if (!finished && !sawEnd) onEvent({ type: "error", message: "The lookup stopped before it finished (it may have taken too long). Please try again." });
 }

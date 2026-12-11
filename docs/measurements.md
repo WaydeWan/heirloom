@@ -27,10 +27,10 @@ Two numbers, both reproducible from the scripts and data in this repository. Run
 The cross-check replaced the aggregated price in 29 of 933 token-days. What it fixed: CoinGecko's aggregated history for JitoSOL and mSOL ran 5-20% below both exchanges on several dates in January-May 2026, DRIFT ran 10-60% above them in February-May 2026, and ZEUS ran up to 2.5 times Kraken's close; the on-chain closes agreed with the exchanges.
 
 What is left above 5% (8 token-days, all listed in `results.csv`):
-- mSOL on 4 dates: there was no on-chain daily close to check against, so the aggregated price (15-20% low) was kept.
+- mSOL on 4 dates: there was no on-chain daily close to check against, so the aggregated price (6-20% low) was kept.
 - TRUMP on 3 dates and TNSR on 1: here the on-chain close was the outlier (about 22% and 6% above the exchanges) and the aggregated price was right. Heirloom shows both prices in these cases, so an adviser can check.
 
-**Limits.** Only tokens that trade on a big exchange can be checked this way, so this sample is the liquid end of the market; long-tail tokens have no independent price to compare with.
+**Limits.** Only tokens that trade on a big exchange can be checked this way, so this sample is the liquid end of the market; long-tail tokens have no independent price to compare with. The cross-check rule was added after seeing the outliers in this same sample, so the "with cross-check" column is not a held-out test of the rule; the "aggregated price only" column is the untuned baseline.
 
 Reproduce: `node --conditions=react-server --import tsx scripts/measure/valuation-check.ts` (inputs in `data/measure/valuation/inputs.json`, every observed price in `results.csv`).
 
@@ -40,7 +40,7 @@ Reproduce: `node --conditions=react-server --import tsx scripts/measure/valuatio
 
 **Reference (independent of Heirloom and CoinGecko).** Jupiter's list of verified Solana tokens: 3,842 tokens on 2026-12-11 (`data/measure/spam/jupiter-verified.json`). A verified token that Heirloom labels spam is a false alarm.
 
-**Method** (`scripts/measure/spam-false-alarms.ts`). Each token goes through the app's own classifier (`classify` in `src/lib/classify.ts`) with the same CoinGecko inputs a scan uses: on-chain market data and liquidity, token security info for tokens CoinGecko does not list, and the index of CoinGecko-listed Solana coins used to catch copies. Wallet context does not exist here, so two settings are reported: the token was already held on the date of death (the usual case), and a worst case in which every token arrived after it.
+**Method** (`scripts/measure/spam-false-alarms.ts`). Each token goes through the app's own classifier (`classify` in `src/lib/classify.ts`) with the same CoinGecko inputs a scan uses: on-chain market data and liquidity, token security info for tokens CoinGecko does not list, and the index of CoinGecko-listed Solana coins used to catch copies. Wallet context does not exist here, so two settings are reported: the token was already held on the date of death (the usual case), and a worst case in which every token arrived after it. Two differences from a real scan: token names come from Jupiter's list rather than on-chain metadata, and the "several tokens with the same name in one wallet" rule cannot fire (there is no wallet), so the figures do not bound false alarms caused by that rule. `results.csv` keeps the CoinGecko inputs used for each token, so the classification can be replayed without the API; `--snapshot` reuses the saved Jupiter list instead of fetching a new one.
 
 **Result.**
 

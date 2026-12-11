@@ -181,6 +181,8 @@ export interface ScanResult {
     byGroup: Record<Group, { now: number; atDate: number; count: number }>;
     reclaimableRentSol: number;
     unpricedCount: number;
+    /** Items held on the date (or of unknown quantity then) with no price for that day: left out of valueAtDate. */
+    unpricedAtDateCount: number;
   };
   epoch: { current: number; endsInHours: number | null } | null;
   /** Steps that ran with reduced data (e.g. an endpoint refused), stated plainly in the report. */
@@ -190,6 +192,8 @@ export interface ScanResult {
   ownerActivityAfterDate: { signedByOwner: number; total: number; incomplete: boolean } | null;
   /** Some price lookups failed (not "no market"): the result should not be cached and a retry is suggested. */
   pricesIncomplete: boolean;
+  /** How the holdings on the date were obtained, and whether that worked fully. */
+  rebuild: { complete: boolean; method: "rpc+coingecko-transfers" | "rpc"; reason: "too-much-activity" | "time-limit" | "lookup-failed" | null };
 }
 
 export type ScanEvent =

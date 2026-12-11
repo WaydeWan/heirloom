@@ -6,8 +6,16 @@ import { SAMPLES } from "@/lib/samples";
 
 const ADDRESS_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const NAME_RE = /^[a-z0-9-_]{1,63}\.sol$/i;
-// A recovery phrase is 12-24 lowercase words. If someone pastes one, stop them before it goes anywhere.
-const PHRASE_RE = /^\s*([a-z]+\s+){11,23}[a-z]+\s*$/i;
+// Things that look like secrets: a recovery phrase (12-24 words, in any language), a keypair file
+// (a JSON list of numbers), or a long base58 / hex private key. None of these is ever needed here.
+const PHRASE_RE = /^\s*(\p{L}+[\s\u3000]+){11,23}\p{L}+\s*$/u;
+const KEY_ARRAY_RE = /^\s*\[?\s*\d{1,3}(\s*,\s*\d{1,3}){31,}\s*\]?\s*$/;
+const LONG_BASE58_RE = /^\s*[1-9A-HJ-NP-Za-km-z]{60,}\s*$/;
+const LONG_HEX_RE = /^\s*(0x)?[0-9a-fA-F]{64,}\s*$/;
+
+function looksSecret(v: string): boolean {
+  return PHRASE_RE.test(v) || KEY_ARRAY_RE.test(v) || LONG_BASE58_RE.test(v) || LONG_HEX_RE.test(v);
+}
 
 function todayIso(): string {
   return new Date().toISOString().slice(0, 10);
@@ -21,8 +29,8 @@ export function AddressForm() {
   const [phraseWarning, setPhraseWarning] = useState(false);
 
   function onAddressChange(v: string) {
-    if (PHRASE_RE.test(v)) {
-      // Never keep a pasted recovery phrase in state.
+    if (looksSecret(v)) {
+      // Never keep a pasted recovery phrase or private key in state.
       setAddress("");
       setPhraseWarning(true);
       return;
@@ -76,8 +84,8 @@ export function AddressForm() {
         />
         {phraseWarning && (
           <div role="alert" className="mt-3 rounded-lg border border-spam/40 bg-spam-soft px-4 py-3 text-sm text-spam">
-            <strong>That looks like a recovery phrase, so we cleared it.</strong> Never type or paste the recovery words into any website, including this one.
-            Heirloom only needs the public wallet address.
+            <strong>That looks like a recovery phrase or a private key, so we cleared it.</strong> Never type or paste these into any website, including
+            this one. Heirloom only needs the public wallet address.
           </div>
         )}
       </div>

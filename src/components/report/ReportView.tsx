@@ -7,6 +7,7 @@ import { buildChecklist } from "@/lib/checklist";
 import { loadCached, runScan, saveCached } from "@/lib/client/scanClient";
 import { longDate } from "@/lib/dates";
 import { dateTime, price, qty, shortAddr, SOURCE_LABEL, usd } from "@/lib/format";
+import { SAMPLES } from "@/lib/samples";
 import type { Holding, ScanResult } from "@/lib/types";
 
 export function ReportView({ address, date }: { address: string; date: string }) {
@@ -35,6 +36,7 @@ export function ReportView({ address, date }: { address: string; date: string })
   if (!r) return <div className="mx-auto max-w-3xl px-5 py-16 text-lg text-muted">{status}</div>;
 
   const dod = longDate(r.dateOfDeath);
+  const sample = SAMPLES.find((s) => s.address === r.address);
   const kept = r.holdings.filter((h) => h.group !== "spam");
   const spam = r.holdings.filter((h) => h.group === "spam");
   const changed = r.holdings.filter((h) => h.changes.length > 0);
@@ -59,11 +61,13 @@ export function ReportView({ address, date }: { address: string; date: string })
         <h1 className="mt-1 font-serif text-3xl font-semibold">Digital asset inventory and valuation</h1>
         <table className="mt-3 w-full text-[12.5px]">
           <tbody>
+            {sample && <Row k="Sample" v={`${sample.note} The date below is an example, not a real date of death.`} />}
             <Row k="Wallet address" v={<span className="font-mono break-all">{r.address}</span>} />
             {r.inputName && <Row k="Name" v={r.inputName} />}
             <Row k="Date of death" v={`${dod} (values at the end of that day, 23:59:59 UTC)`} />
             <Row k="Report generated" v={`${dateTime(r.generatedAt)} with Heirloom`} />
             <Row k="Blockchain" v="Solana mainnet. All figures in US dollars." />
+            <Row k="Price data" v="Data provided by CoinGecko (coingecko.com/en/api). On-chain data provided by GeckoTerminal (geckoterminal.com)." />
           </tbody>
         </table>
       </header>
@@ -80,6 +84,13 @@ export function ReportView({ address, date }: { address: string; date: string })
             </tr>
           </thead>
           <tbody className="num">
+            {r.totals.unpricedAtDateCount > 0 && (
+              <tr>
+                <td colSpan={4} className="py-1 text-[11.5px] text-[#555]">
+                  {r.totals.unpricedAtDateCount} item(s) without a price for the date of death are not included in the values on that date.
+                </td>
+              </tr>
+            )}
             <SumRow label="Has real value" t={r.totals.byGroup.value} />
             <SumRow label="Hard to sell (today: realistic sale value)" t={r.totals.byGroup.hard} />
             <tr className="border-t border-black font-semibold">
@@ -184,8 +195,10 @@ export function ReportView({ address, date }: { address: string; date: string })
             the staker or withdrawer, and collectibles.
           </li>
           <li>
-            Quantities on {dod} were rebuilt by reversing every balance change in the wallet&apos;s on-chain transactions after the end of that day. Staked SOL
-            is shown at today&apos;s balance on both dates.
+            {r.rebuild.complete
+              ? `Quantities on ${dod} were rebuilt by reversing every balance change in the wallet's transactions after the end of that day.`
+              : `Quantities on ${dod} could not be fully rebuilt (too much activity or missing history); today's quantities are used where noted.`}{" "}
+            Staked SOL includes staking rewards earned after the date.
           </li>
           <li>
             Prices on the date: for coins listed on CoinGecko, the last CoinGecko hourly price at or before 00:00 UTC on the following day; for other tokens,

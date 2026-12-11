@@ -52,11 +52,17 @@ async function main() {
   const outDir = "data/measure/spam";
   mkdirSync(outDir, { recursive: true });
 
-  // 1. Ground truth: Jupiter verified tokens (saved for reproducibility).
-  const res = await fetch("https://lite-api.jup.ag/tokens/v2/tag?query=verified", { headers: { "user-agent": "heirloom-measure/1.0" } });
-  if (!res.ok) throw new Error(`Jupiter HTTP ${res.status}`);
-  const verified = ((await res.json()) as JupToken[]).map((t) => ({ mint: t.id, name: t.name ?? "", symbol: t.symbol ?? "", tags: t.tags ?? [] }));
-  writeFileSync(`${outDir}/jupiter-verified.json`, JSON.stringify({ fetched_at: new Date().toISOString(), source: "https://lite-api.jup.ag/tokens/v2/tag?query=verified", tokens: verified }, null, 0) + "\n");
+  // 1. Ground truth: Jupiter verified tokens. With --snapshot, reuse the saved list; otherwise fetch and save it.
+  const snapshotFile = `${outDir}/jupiter-verified.json`;
+  let verified: Array<{ mint: string; name: string; symbol: string; tags: string[] }>;
+  if (process.argv.includes("--snapshot") && existsSync(snapshotFile)) {
+    verified = (JSON.parse(readFileSync(snapshotFile, "utf8")) as { tokens: typeof verified }).tokens;
+  } else {
+    const res = await fetch("https://lite-api.jup.ag/tokens/v2/tag?query=verified", { headers: { "user-agent": "heirloom-measure/1.0" } });
+    if (!res.ok) throw new Error(`Jupiter HTTP ${res.status}`);
+    verified = ((await res.json()) as JupToken[]).map((t) => ({ mint: t.id, name: t.name ?? "", symbol: t.symbol ?? "", tags: t.tags ?? [] }));
+    writeFileSync(snapshotFile, JSON.stringify({ fetched_at: new Date().toISOString(), source: "https://lite-api.jup.ag/tokens/v2/tag?query=verified", tokens: verified }, null, 0) + "\n");
+  }
   console.log(`Jupiter verified tokens: ${verified.length}`);
 
   // 2. CoinGecko inputs, exactly as the scan gets them.
@@ -82,7 +88,21 @@ async function main() {
 
   // 3. Classify.
   const nowUnix = Math.floor(Date.now() / 1000);
-  type Out = { mint: string; symbol: string; name: string; listed: boolean; hasMarket: boolean; group: string; groupWorstCase: string; flags: string };
+  type Out = {
+    mint: string;
+    symbol: string;
+    name: string;
+    listed: boolean;
+    hasMarket: boolean;
+    priceUsd: number | null;
+    reserveUsd: number | null;
+    gtScore: number | null;
+    honeypot: string | null;
+    lookupFailed: boolean;
+    group: string;
+    groupWorstCase: string;
+    flags: string;
+  };
   const rows: Out[] = [];
   for (const t of verified) {
     const m = market.tokens.get(t.mint);
@@ -117,6 +137,11 @@ async function main() {
       name: t.name,
       listed,
       hasMarket: base.hasMarket,
+      priceUsd: price,
+      reserveUsd: reserve,
+      gtScore: info?.gt_score ?? null,
+      honeypot: info?.is_honeypot ?? null,
+      lookupFailed: base.marketUnknown,
       group: held.group,
       groupWorstCase: worst.group,
       flags: held.flags.map((f) => `${f.code}:${f.strength}`).join(" "),
@@ -132,7 +157,10 @@ async function main() {
   };
   writeFileSync(
     `${outDir}/results.csv`,
-    ["mint,symbol,name,listed_on_coingecko,has_market,group_held_on_date,group_worst_case,flags", ...rows.map((r) => [r.mint, r.symbol, r.name, r.listed, r.hasMarket, r.group, r.groupWorstCase, r.flags].map(cell).join(","))].join("\n") + "\n",
+    [
+      "mint,symbol,name,listed_on_coingecko,has_market,price_usd,total_reserve_usd,gt_score,is_honeypot,market_lookup_failed,group_held_on_date,group_worst_case,flags",
+      ...rows.map((r) => [r.mint, r.symbol, r.name, r.listed, r.hasMarket, r.priceUsd ?? "", r.reserveUsd ?? "", r.gtScore ?? "", r.honeypot ?? "", r.lookupFailed, r.group, r.groupWorstCase, r.flags].map(cell).join(",")),
+    ].join("\n") + "\n",
   );
   const summary = {
     generated_at: new Date().toISOString(),

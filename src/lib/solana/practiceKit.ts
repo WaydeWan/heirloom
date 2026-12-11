@@ -71,10 +71,9 @@ async function emptyAccountInstructions(conn: Connection, owner: PublicKey, seed
   ];
 }
 
-/** Two transactions: two junk tokens, then three empty token accounts. */
-export async function buildPracticeKit(conn: Connection, owner: PublicKey): Promise<VersionedTransaction[]> {
+/** Instructions for two transactions: two junk tokens, then three empty token accounts. */
+export async function buildPracticeKit(conn: Connection, owner: PublicKey): Promise<TransactionInstruction[][]> {
   const tag = Date.now().toString(36); // keeps seeds unique per run (seeds are at most 32 characters)
-  const { blockhash } = await conn.getLatestBlockhash("confirmed");
   const junk1 = await junkInstructions(conn, owner, JUNK[0], `hl-j1-${tag}`);
   const junk2 = await junkInstructions(conn, owner, JUNK[1], `hl-j2-${tag}`);
   const empties = [
@@ -82,7 +81,9 @@ export async function buildPracticeKit(conn: Connection, owner: PublicKey): Prom
     ...(await emptyAccountInstructions(conn, owner, `hl-e2-${tag}`)),
     ...(await emptyAccountInstructions(conn, owner, `hl-e3-${tag}`)),
   ];
-  const tx = (ixs: TransactionInstruction[]) =>
-    new VersionedTransaction(new TransactionMessage({ payerKey: owner, recentBlockhash: blockhash, instructions: ixs }).compileToV0Message());
-  return [tx([...junk1, ...junk2]), tx(empties)];
+  return [[...junk1, ...junk2], empties];
+}
+
+export function toTransaction(owner: PublicKey, instructions: TransactionInstruction[], recentBlockhash: string): VersionedTransaction {
+  return new VersionedTransaction(new TransactionMessage({ payerKey: owner, recentBlockhash, instructions }).compileToV0Message());
 }

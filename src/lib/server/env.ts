@@ -8,11 +8,9 @@ export interface ServerConfig {
   rpcUrl: string;
   rpcLabel: "helius" | "custom" | "public";
   heliusKey: string | null;
-  devnetRpcUrl: string;
 }
 
 const PUBLIC_MAINNET = "https://api.mainnet-beta.solana.com";
-const PUBLIC_DEVNET = "https://api.devnet.solana.com";
 
 function clean(v: string | undefined): string | null {
   const t = (v ?? "").trim();
@@ -41,7 +39,6 @@ export function serverConfig(): ServerConfig {
     rpcUrl,
     rpcLabel,
     heliusKey,
-    devnetRpcUrl: clean(process.env.SOLANA_DEVNET_RPC_URL) ?? PUBLIC_DEVNET,
   };
   return cached;
 }

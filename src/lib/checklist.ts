@@ -51,12 +51,21 @@ export function buildChecklist(r: ScanResult): ChecklistItem[] {
     const total = stakes.reduce((s, h) => s + h.quantity, 0);
     const locked = stakes.filter((h) => h.stake?.lockedUntil);
     const notWithdrawer = stakes.filter((h) => h.stake && !h.stake.walletCanWithdraw);
+    const staked = stakes.filter((h) => h.stake && (h.stake.state === "active" || h.stake.state === "activating"));
+    const leaving = stakes.filter((h) => h.stake?.state === "deactivating");
+    const free = stakes.filter((h) => h.stake && (h.stake.state === "inactive" || h.stake.state === "not-delegated") && !h.stake.lockedUntil);
     const when = r.epoch?.endsInHours != null ? `when the current epoch ends (in about ${formatHours(r.epoch.endsInHours)})` : "at the end of the current epoch (epochs last about two days)";
-    let body = `${stakes.length} stake account${stakes.length === 1 ? " holds" : "s hold"} ${total.toFixed(4)} SOL. Staked SOL cannot be sent until it is unstaked: someone with the wallet's key starts the unstaking ("deactivate"), the SOL usually becomes free ${when} (it can take a few more epochs when a lot of SOL is being unstaked across the network), and then it can be withdrawn to the wallet. Staking rewards stop once it is unstaked.`;
-    if (locked.length > 0) body += ` ${locked.length} of these accounts ${locked.length === 1 ? "has" : "have"} a lockup and cannot be withdrawn before ${locked[0].stake!.lockedUntil}.`;
+    const parts: string[] = [`${stakes.length} stake account${stakes.length === 1 ? " holds" : "s hold"} ${total.toFixed(4)} SOL.`];
+    if (staked.length > 0)
+      parts.push(
+        `${staked.length === stakes.length ? "It is" : `${staked.length} of them ${staked.length === 1 ? "is" : "are"}`} still staked: someone with the wallet's key has to start the unstaking ("deactivate"). The SOL usually becomes free ${when}, though it can take a few more epochs when a lot of SOL is being unstaked across the network; then it can be withdrawn to the wallet. Staking rewards stop once it is unstaked.`,
+      );
+    if (leaving.length > 0) parts.push(`${leaving.length} ${leaving.length === 1 ? "is" : "are"} already being unstaked and can usually be withdrawn ${when}.`);
+    if (free.length > 0) parts.push(`${free.length} ${free.length === 1 ? "is" : "are"} no longer staked and can be withdrawn now by whoever controls the wallet.`);
+    if (locked.length > 0) parts.push(`${locked.length} ${locked.length === 1 ? "has" : "have"} a lockup and cannot be withdrawn before ${locked[0].stake!.lockedUntil}.`);
     if (notWithdrawer.length > 0)
-      body += ` For ${notWithdrawer.length} of them, a different address is the "withdraw authority", so this wallet alone cannot take the SOL out.`;
-    items.push({ id: "stake", title: "Unstake the staked SOL before moving it", body, urgency: "soon" });
+      parts.push(`For ${notWithdrawer.length} of them, a different address is the "withdraw authority", so this wallet alone cannot take the SOL out, and Heirloom leaves them out of the totals.`);
+    items.push({ id: "stake", title: staked.length > 0 ? "Unstake the staked SOL before moving it" : "Withdraw the SOL in stake accounts", body: parts.join(" "), urgency: "soon" });
   }
 
   if (lsts.length > 0) {
@@ -72,7 +81,7 @@ export function buildChecklist(r: ScanResult): ChecklistItem[] {
     items.push({
       id: "spam",
       title: `Leave the ${spam.length} spam item${spam.length === 1 ? "" : "s"} alone`,
-      body: "Do not visit websites named in these tokens or collectibles, do not \"claim\" anything, and do not approve any transaction they lead to: that is how wallets get emptied. Holding them is harmless. If you want them gone, they can be burned with Heirloom's optional clean-up, which you sign in your own wallet.",
+      body: "Do not visit websites named in these tokens or collectibles, do not \"claim\" anything, and do not approve any transaction they lead to: that is how wallets get emptied. Holding them is harmless. If you want them gone, whoever controls the wallet can burn them from their own wallet app; Heirloom's clean-up page previews those transactions.",
       urgency: "soon",
     });
   }
@@ -81,7 +90,7 @@ export function buildChecklist(r: ScanResult): ChecklistItem[] {
     items.push({
       id: "rent",
       title: `Get back ${r.totals.reclaimableRentSol.toFixed(4)} SOL from ${closable.length} empty account${closable.length === 1 ? "" : "s"}`,
-      body: "Every token account on Solana holds a small SOL deposit (called rent). These accounts are empty, so closing them returns that SOL to the wallet. It is optional and can be done with Heirloom's clean-up, signed in the wallet.",
+      body: "Every token account on Solana holds a small SOL deposit (called rent). These accounts are empty, so closing them returns that SOL to the wallet. It is optional; whoever controls the wallet can do it from their own wallet app, and Heirloom's clean-up page previews the transactions.",
       urgency: "anytime",
     });
   }
@@ -93,9 +102,9 @@ export function buildChecklist(r: ScanResult): ChecklistItem[] {
       title: "Be careful with hard-to-sell items",
       body:
         (thin.length > 0
-          ? `Selling ${thin.map((h) => h.symbol).slice(0, 5).join(", ")} all at once would likely bring less than the listed value. `
+          ? `For ${thin.map((h) => h.symbol).slice(0, 5).join(", ")}, the realistic sale value is lower than the listed value. `
           : "") +
-        `${hard.length} item${hard.length === 1 ? " has" : "s have"} few buyers or no market price. Ask your adviser whether to report them at the realistic sale value shown, and sell slowly if at all.` +
+        `${hard.length} item${hard.length === 1 ? " has" : "s have"} few buyers, no market price, or another restriction. Ask your adviser how to report them; Heirloom shows a realistic sale value where it can estimate one.` +
         (nfts.length > 0 ? " Collectibles (NFTs) are sold one at a time on NFT marketplaces." : ""),
       urgency: "anytime",
     });

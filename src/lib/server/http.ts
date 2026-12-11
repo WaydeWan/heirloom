@@ -88,7 +88,8 @@ export async function fetchJson<T>(
         }
       }
       if (!res.ok) {
-        throw new HttpError(res.status, `HTTP ${res.status} from ${redact(new URL(url).host + new URL(url).pathname)}`, text.slice(0, 500));
+        // No part of the URL goes into the message: some providers put the key in the host or path.
+        throw new HttpError(res.status, `HTTP ${res.status}`, text.slice(0, 500));
       }
       return JSON.parse(text) as T;
     } catch (e) {
@@ -98,8 +99,8 @@ export async function fetchJson<T>(
         await sleep(500 * 2 ** attempt);
         continue;
       }
-      const msg = e instanceof Error ? e.message : String(e);
-      throw new Error(redact(`Request failed: ${msg}`));
+      const name = e instanceof Error ? e.name : "Error";
+      throw new Error(redact(`Request failed (${name === "AbortError" ? "timed out" : "network error"})`));
     } finally {
       clearTimeout(timer);
     }

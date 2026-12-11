@@ -43,6 +43,9 @@ export async function POST(req: Request) {
         const info = a.account.data.parsed.info;
         if (info.state === "frozen") continue;
         if (info.closeAuthority && info.closeAuthority !== address) continue;
+        // Token-2022 accounts still holding withheld transfer fees cannot be closed as they are.
+        const withheld = (info.extensions ?? []).find((e) => e.extension === "transferFeeAmount");
+        if (withheld?.state && Number((withheld.state as { withheldAmount?: number }).withheldAmount ?? 0) > 0) continue;
         const empty = info.tokenAmount.amount === "0";
         // Only accounts the scan flagged as spam are burned; everything else is left alone.
         if (!empty && !burnSet.has(a.pubkey)) continue;
@@ -60,9 +63,15 @@ export async function POST(req: Request) {
     if (items.length === 0) return Response.json({ items: 0, transactions: [], lamports: 0 });
 
     const owner = new PublicKey(address);
+    // A program-derived address (a DAO treasury, a vault) has no private key: a person cannot sign
+    // for it, so the clean-up would have to go through that program.
+    const programControlled = !PublicKey.isOnCurve(owner.toBytes());
+    // Only what is actually simulated is reported.
+    const batches = batchItems(items).slice(0, 10);
+    const simulated = batches.flat();
     const { value: bh } = await rpc<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }]);
     const results: SimResult[] = [];
-    for (const batch of batchItems(items).slice(0, 10)) {
+    for (const batch of batches) {
       const tx = buildTransaction(owner, batch, bh.blockhash);
       const b64 = Buffer.from(tx.serialize()).toString("base64");
       const sim = await rpc<{ value: { err: unknown; unitsConsumed?: number } }>("simulateTransaction", [
@@ -78,11 +87,13 @@ export async function POST(req: Request) {
       });
     }
     return Response.json({
-      items: items.length,
-      closeOnly: items.filter((i) => i.action === "close").length,
-      burn: items.filter((i) => i.action === "burn-and-close").length,
+      items: simulated.length,
+      notSimulated: items.length - simulated.length,
+      closeOnly: simulated.filter((i) => i.action === "close").length,
+      burn: simulated.filter((i) => i.action === "burn-and-close").length,
       transactions: results,
       lamports: results.filter((r) => r.ok).reduce((s, r) => s + r.lamports, 0),
+      programControlled,
     });
   } catch (e) {
     console.error("simulate-cleanup failed:", e instanceof Error ? e.message : e);

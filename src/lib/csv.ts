@@ -2,7 +2,9 @@ import type { ScanResult } from "./types";
 
 function cell(v: unknown): string {
   if (v === null || v === undefined) return "";
-  const s = String(v);
+  let s = String(v);
+  // Token names are chosen by whoever made the token: never let one start a spreadsheet formula.
+  if (typeof v === "string" && /^[=+\-@\t\r]/.test(s)) s = `'${s}`;
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
@@ -50,7 +52,15 @@ export function toCsv(r: ScanResult): string {
     );
   }
   for (const e of r.emptyAccounts) {
-    rows.push(["empty account (rent deposit)", "empty", "", "", e.address, 0, "", "", "", "", 0, "", "", "", "", `Holds ${(e.lamports / 1e9).toFixed(6)} SOL of rent that can be reclaimed`].map(cell));
+    const what = e.closable ? "can be reclaimed by closing it" : `cannot be reclaimed by this wallet: ${e.why ?? "see the report"}`;
+    rows.push(["empty account (rent deposit)", "empty", "", "", e.address, 0, "", "", "", "", 0, "", "", "", "", `Holds ${(e.lamports / 1e9).toFixed(6)} SOL of deposit, which ${what}`].map(cell));
   }
+  rows.push([]);
+  rows.push(["Notes"].map(cell));
+  rows.push([`Wallet ${r.address}; date of death ${r.dateOfDeath} (values at 23:59:59 UTC that day); generated ${r.generatedAt}.`].map(cell));
+  rows.push([r.rebuild.complete ? "Quantities on the date were rebuilt from the wallet's transaction history after that date." : "Quantities on the date could not be fully rebuilt; today's quantities are used where noted."].map(cell));
+  for (const c of r.caveats) rows.push([c].map(cell));
+  rows.push(["Data provided by CoinGecko (https://www.coingecko.com/en/api). On-chain data provided by GeckoTerminal (https://www.geckoterminal.com). Wallet contents read from the Solana blockchain."].map(cell));
+  rows.push(["Estimates only; not legal, tax or financial advice."].map(cell));
   return rows.map((r) => r.join(",")).join("\r\n") + "\r\n";
 }

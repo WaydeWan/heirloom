@@ -130,6 +130,12 @@ describe("classify", () => {
     expect(out.reasons[0]).toMatch(/deanslistdao\.sol/);
   });
 
+  it("puts a frozen holding in 'hard to sell', even when the token is liquid", () => {
+    const out = classify(base({ name: "USD Coin", symbol: "USDC", mint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", frozen: true }));
+    expect(out.group).toBe("hard");
+    expect(out.reasons[0]).toMatch(/frozen/);
+  });
+
   it("marks honeypots as spam", () => {
     expect(classify(base({ listedOnCoinGecko: false, security: { isHoneypot: "yes" } })).group).toBe("spam");
   });
@@ -140,9 +146,13 @@ describe("classify", () => {
     );
     expect(tracked.group).toBe("hard");
     const junk = classify(
-      base({ kind: "nft", name: "Gift box", symbol: "NFT", listedOnCoinGecko: false, nft: { collectionVerified: false, trackedByCoinGecko: false, compressed: true, floorUsd: null } }),
+      base({ kind: "nft", name: "Gift box", symbol: "NFT", listedOnCoinGecko: false, arrivedAfterDate: true, nft: { collectionVerified: false, trackedByCoinGecko: false, compressed: true, floorUsd: null } }),
     );
     expect(junk.group).toBe("spam");
+    const keepsake = classify(
+      base({ kind: "nft", name: "Grandma's 80th", symbol: "FAM", listedOnCoinGecko: false, hasMarket: false, faceValueUsd: null, nft: { collectionVerified: false, trackedByCoinGecko: false, compressed: true, floorUsd: null } }),
+    );
+    expect(keepsake.group).toBe("hard");
   });
 
   it("keeps liquid staking tokens in 'has real value' with their own explanation", () => {

@@ -39,7 +39,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             <Attribution />
             <Disclaimer />
             <p className="text-xs text-muted">
-              Heirloom never asks for a recovery phrase or private key, and stores nothing about the wallets you look up.{" "}
+              Heirloom never asks for a recovery phrase or private key, and keeps no database of the wallets you look up.{" "}
               <Link href="/about#privacy" className="underline underline-offset-2">
                 Privacy
               </Link>
