@@ -41,7 +41,7 @@ export async function POST(req: Request) {
     ] as const) {
       for (const a of list) {
         const info = a.account.data.parsed.info;
-        if (info.isNative || info.state === "frozen") continue;
+        if (info.state === "frozen") continue;
         if (info.closeAuthority && info.closeAuthority !== address) continue;
         const empty = info.tokenAmount.amount === "0";
         // Only accounts the scan flagged as spam are burned; everything else is left alone.

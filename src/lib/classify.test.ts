@@ -91,6 +91,22 @@ describe("classify", () => {
     expect(out.flags.map((f) => f.code)).not.toContain("no-market");
   });
 
+  it("does not call a deposit receipt with no market and a low trust score spam", () => {
+    const out = classify(
+      base({ name: "Solend SOL", symbol: "cSOL", listedOnCoinGecko: false, hasMarket: false, faceValueUsd: null, saleUsd: null, reserveUsd: null, security: { gtScore: 17 } }),
+    );
+    expect(out.group).toBe("hard");
+    expect(out.reasons[0]).toMatch(/deposit receipt/);
+  });
+
+  it("describes a .sol name held as a token", () => {
+    const out = classify(
+      base({ kind: "nft", name: "deanslistdao", symbol: ".sns", listedOnCoinGecko: false, hasMarket: false, faceValueUsd: null, nft: { collectionVerified: false, trackedByCoinGecko: false, compressed: false, floorUsd: null } }),
+    );
+    expect(out.group).toBe("hard");
+    expect(out.reasons[0]).toMatch(/deanslistdao\.sol/);
+  });
+
   it("marks honeypots as spam", () => {
     expect(classify(base({ listedOnCoinGecko: false, security: { isHoneypot: "yes" } })).group).toBe("spam");
   });

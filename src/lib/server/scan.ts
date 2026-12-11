@@ -29,7 +29,7 @@ import {
   type WalletBalance,
 } from "./coingecko";
 import { dasAvailable, getAssetsByOwner, type DasAsset } from "./das";
-import { serverConfig } from "./env";
+import { effectiveRpc } from "./env";
 import { rebuildSince } from "./history";
 import { limiter } from "./http";
 import {
@@ -83,7 +83,6 @@ function short(a: string): string {
 
 /** Runs the whole scan, yielding progress events and finally the result. */
 export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
-  const cfg = serverConfig();
   const owner = input.address;
   const dc = checkDateOfDeath(input.dateOfDeath);
   if (!dc.ok || !dc.cutoffUnix) {
@@ -134,7 +133,7 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
       allTokenAccounts.push(acc.pubkey);
       const raw = BigInt(info.tokenAmount.amount);
       const frozen = info.state === "frozen";
-      if (raw === BigInt(0) && !info.isNative) {
+      if (raw === BigInt(0)) {
         const closeAuth = info.closeAuthority ?? owner;
         const withheld = (info.extensions ?? []).find((e) => e.extension === "transferFeeAmount");
         const withheldAmount = withheld?.state && Number((withheld.state as { withheldAmount?: number }).withheldAmount ?? 0);
@@ -208,7 +207,7 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
 
   // ---------------------------------------------------------------- 2. History after the date
   yield { type: "progress", step: `Checking what changed after ${dodLabel}`, detail: "Rebuilding balances from the transaction history" };
-  const paid = cfg.rpcLabel !== "public";
+  const paid = effectiveRpc().label !== "public";
   // The rebuild runs on the Solana RPC while the CoinGecko steps below run; it is awaited before
   // the holdings are assembled.
   const historyPromise = rebuildSince({
@@ -815,7 +814,7 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
     { name: "CoinGecko API: prices, price history, token security and liquidity", url: "https://www.coingecko.com/en/api", used: true },
     { name: "GeckoTerminal: on-chain prices and pools", url: "https://www.geckoterminal.com", used: true },
     {
-      name: `Solana RPC (${cfg.rpcLabel === "helius" ? "Helius" : cfg.rpcLabel === "custom" ? "custom provider" : "public endpoint"}): balances, tokens, stake accounts, transaction history`,
+      name: `Solana RPC (${effectiveRpc().label === "helius" ? "Helius" : effectiveRpc().label === "custom" ? "custom provider" : "public endpoint"}): balances, tokens, stake accounts, transaction history`,
       url: "https://solana.com/docs/rpc",
       used: true,
     },

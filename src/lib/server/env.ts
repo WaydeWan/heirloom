@@ -46,6 +46,24 @@ export function serverConfig(): ServerConfig {
   return cached;
 }
 
+let providerRejected = false;
+
+/**
+ * Called when the configured RPC provider rejects the key (HTTP 401/403). From then on this server
+ * instance uses the public mainnet RPC, so a wrong or expired provider key degrades speed, not service.
+ */
+export function rejectProviderKey() {
+  if (providerRejected) return;
+  providerRejected = true;
+  console.error("RPC provider rejected the configured key; falling back to the public Solana RPC.");
+}
+
+export function effectiveRpc(): { url: string; label: ServerConfig["rpcLabel"] } {
+  const cfg = serverConfig();
+  if (providerRejected && cfg.rpcLabel !== "public") return { url: PUBLIC_MAINNET, label: "public" };
+  return { url: cfg.rpcUrl, label: cfg.rpcLabel };
+}
+
 /** Strip anything that looks like a key from a string before it is logged or shown. */
 export function redact(s: string): string {
   return s

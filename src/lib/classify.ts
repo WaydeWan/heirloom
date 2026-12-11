@@ -132,7 +132,7 @@ export function classify(input: ClassifyInput): ClassifyOutput {
         text: `It uses the name of ${la.copiesName.name}, a token listed on CoinGecko, but it is a different token with a different address.${thinOrNone ? " Copies like this are worth nothing." : ""}`,
         strength: thinOrNone ? "strong" : "weak",
       });
-    } else if (la.sharesSymbol && !already && !la.copiesName) {
+    } else if (la.sharesSymbol && !already && !la.copiesName && input.kind !== "nft") {
       flags.push({
         code: "shares-listed-symbol",
         text: `It shares the symbol ${la.sharesSymbol.symbol.toUpperCase()} with ${la.sharesSymbol.name}, a different token listed on CoinGecko.`,
@@ -221,7 +221,9 @@ export function classify(input: ClassifyInput): ClassifyOutput {
   const has = (c: RiskFlag["code"]) => flags.some((f) => f.code === c);
 
   // 1. Spam or scam.
-  const unsolicitedWorthless = has("no-market") && (has("arrived-after-date") || has("low-gt-score") || has("nsfw"));
+  // A worthless token counts as spam only with evidence it was unrequested. "No market" plus a low
+  // trust score alone also fits deposit receipts, locked tokens and small DAO tokens.
+  const unsolicitedWorthless = has("no-market") && has("arrived-after-date");
   const junkCollectible = input.kind === "nft" && has("unverified-nft-collection") && (has("arrived-after-date") || input.nft?.compressed === true);
   if (strong.length > 0 || unsolicitedWorthless || junkCollectible) {
     const lead = strong[0] ?? flags.find((f) => f.code === "arrived-after-date") ?? flags[0];
@@ -232,7 +234,19 @@ export function classify(input: ClassifyInput): ClassifyOutput {
     return { group: "spam", reasons, flags };
   }
 
-  // 2. Collectibles: sold one at a time, so they are "hard to sell" even when tracked.
+  // 2a. A .sol name (Solana Name Service domain) held as a token.
+  if (input.kind === "nft" && input.symbol.trim().toLowerCase() === ".sns") {
+    return {
+      group: "hard",
+      reasons: [
+        `A Solana name: ${input.name.trim()}.sol, held as a collectible. Names like this can be transferred or sold on name marketplaces; there is no market price for a single name.`,
+        ...flags.filter((f) => f.code !== "no-market" && f.code !== "unverified-nft-collection").map((f) => f.text),
+      ],
+      flags,
+    };
+  }
+
+  // 2b. Collectibles: sold one at a time, so they are "hard to sell" even when tracked.
   if (input.kind === "nft") {
     const floor = input.nft?.floorUsd ?? null;
     const reasons = [
@@ -258,10 +272,13 @@ export function classify(input: ClassifyInput): ClassifyOutput {
 
   // 3b. No market at all, but no sign of spam either.
   if (!input.hasMarket || input.faceValueUsd === null) {
+    const receipt = /^solend\s/i.test(input.name.trim())
+      ? "This looks like a deposit receipt from the Solend lending app (now called Save): it stands for tokens deposited there, which may still be withdrawable through that app."
+      : "It may be a receipt for a deposit in an app (for example a lending or liquidity app, which may still hold the deposit), a locked token, or a retired one.";
     return {
       group: "hard",
       reasons: [
-        "No market price found. It may be a locked, retired or very small token. Its value is unknown, so it is listed without a value.",
+        `No market price found, so its value is unknown and it is listed without a value. ${receipt}`,
         ...flags.filter((f) => f.code !== "no-market").map((f) => f.text),
       ],
       flags,

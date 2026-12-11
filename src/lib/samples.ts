@@ -11,8 +11,8 @@ export interface Sample {
 export const SAMPLES: Sample[] = [
   {
     label: "Sample: a DAO treasury",
-    address: "HNT72fiRxX1QoqfWvKUd7a2vCeiJdPfcFdHfyqc7YwvL",
-    date: "2026-06-01",
-    note: "The public treasury of Grape DAO, an online community. Not a person's wallet.",
+    address: "7A6CrNWAFFBpQTBRo5fULibqqB3MouNLgbVBf8D3MJAx",
+    date: "2026-09-15",
+    note: "The public treasury of Dean's List Network State, a Solana DAO (an online organisation). Not a person's wallet.",
   },
 ];

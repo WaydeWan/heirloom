@@ -1,5 +1,5 @@
 import "server-only";
-import { serverConfig } from "./env";
+import { effectiveRpc } from "./env";
 import { rpc } from "./rpc";
 
 // Digital Asset Standard (DAS) API, offered by Helius and other RPC providers.
@@ -16,7 +16,7 @@ export interface DasAsset {
 }
 
 export function dasAvailable(): boolean {
-  return serverConfig().rpcLabel === "helius";
+  return effectiveRpc().label === "helius";
 }
 
 export async function getAssetsByOwner(owner: string, maxPages = 5): Promise<{ items: DasAsset[]; complete: boolean }> {

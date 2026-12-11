@@ -1,6 +1,6 @@
 import "server-only";
-import { serverConfig, redact } from "./env";
-import { fetchJson, limiter } from "./http";
+import { effectiveRpc, redact, rejectProviderKey } from "./env";
+import { fetchJson, HttpError, limiter } from "./http";
 
 // Minimal JSON-RPC client for Solana. Runs on the server only, so an RPC key in the URL
 // never reaches the browser.
@@ -46,21 +46,31 @@ export async function rpc<T>(
   params: unknown[] | Record<string, unknown> = [],
   opts: { url?: string; timeoutMs?: number } = {},
 ): Promise<T> {
-  const cfg = serverConfig();
-  const url = opts.url ?? cfg.rpcUrl;
-  const paid = url === cfg.rpcUrl && cfg.rpcLabel !== "public";
+  const eff = effectiveRpc();
+  const url = opts.url ?? eff.url;
+  const paid = url === eff.url && eff.label !== "public";
   const limit = paid ? paidLimit : publicLimit;
   return limit(async () => {
     await (paid ? paidPace : publicPace)();
     const body = JSON.stringify({ jsonrpc: "2.0", id: idCounter++, method, params });
     const t0 = Date.now();
-    const res = await fetchJson<RpcResponse<T>>(url, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body,
-      timeoutMs: opts.timeoutMs ?? 30000,
-      retries: 4,
-    });
+    let res: RpcResponse<T>;
+    try {
+      res = await fetchJson<RpcResponse<T>>(url, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body,
+        timeoutMs: opts.timeoutMs ?? 30000,
+        retries: 4,
+      });
+    } catch (e) {
+      // A provider that rejects the key: switch this instance to the public RPC and retry once.
+      if (paid && !opts.url && e instanceof HttpError && (e.status === 401 || e.status === 403)) {
+        rejectProviderKey();
+        return rpc<T>(method, params, opts);
+      }
+      throw e;
+    }
     // Development aid: method name and timing only (never the URL, which can hold an API key).
     if (process.env.HEIRLOOM_DEBUG_RPC === "1") console.error(`[rpc] ${method} ${Date.now() - t0} ms`);
     if (res.error) throw new RpcError(res.error.code, redact(`${method}: ${res.error.message}`));
