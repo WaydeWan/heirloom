@@ -32,13 +32,18 @@ export function serverConfig(): ServerConfig {
 let providerRejected = false;
 
 /**
- * Called when the configured RPC provider rejects the key (HTTP 401/403). From then on this server
- * instance uses the public mainnet RPC, so a wrong or expired provider key degrades speed, not service.
+ * Called when the configured RPC provider rejects the key (HTTP 401/403), or turns out not to serve
+ * Solana mainnet. From then on this server instance uses the public mainnet RPC, so a wrong or
+ * expired provider setting degrades speed, not service.
  */
-export function rejectProviderKey() {
+export function rejectProviderKey(why: "rejected-key" | "not-mainnet" = "rejected-key") {
   if (providerRejected) return;
   providerRejected = true;
-  console.error("RPC provider rejected the configured key; falling back to the public Solana RPC.");
+  console.error(
+    why === "not-mainnet"
+      ? "The configured Solana RPC does not serve mainnet (genesis hash differs); falling back to the public Solana RPC."
+      : "RPC provider rejected the configured key; falling back to the public Solana RPC.",
+  );
 }
 
 export function effectiveRpc(): { url: string; label: ServerConfig["rpcLabel"] } {
@@ -47,9 +52,4 @@ export function effectiveRpc(): { url: string; label: ServerConfig["rpcLabel"] }
   return { url: cfg.rpcUrl, label: cfg.rpcLabel };
 }
 
-/** Strip anything that looks like a key from a string before it is logged or shown. */
-export function redact(s: string): string {
-  return s
-    .replace(/api-key=[^&\s"]+/gi, "api-key=***")
-    .replace(/x_cg_(pro|demo)_api_key=[^&\s"]+/gi, "x_cg_$1_api_key=***");
-}
+export { redact, secretValues } from "./redact";

@@ -1,5 +1,26 @@
 import "server-only";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { redact } from "./env";
+
+/**
+ * When the current request must be finished (ms since epoch). API routes that run inside a
+ * serverless time limit set it; every request started under it gets a shorter timeout and no
+ * retry that would run past it, so the route can always send its answer in time.
+ */
+export const requestDeadline = new AsyncLocalStorage<number>();
+
+export class DeadlineError extends Error {
+  constructor() {
+    super("Skipped: the lookup ran out of time.");
+    this.name = "DeadlineError";
+  }
+}
+
+/** Milliseconds left before the current request's deadline, or null when there is none. */
+export function timeLeftMs(): number | null {
+  const d = requestDeadline.getStore();
+  return d === undefined ? null : d - Date.now();
+}
 
 /** A small in-memory TTL cache. Lives as long as the server instance. */
 export class TtlCache<V> {
@@ -72,18 +93,25 @@ export async function fetchJson<T>(
 ): Promise<T> {
   const { timeoutMs = 20000, retries = 3, ...rest } = init;
   let attempt = 0;
+  // A retry is worth starting only if it can finish before the request's deadline.
+  const canWait = (waitMs: number) => {
+    const left = timeLeftMs();
+    return left === null || left - waitMs > 2000;
+  };
   for (;;) {
+    const left = timeLeftMs();
+    if (left !== null && left < 1000) throw new DeadlineError();
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    const timer = setTimeout(() => ctrl.abort(), left === null ? timeoutMs : Math.min(timeoutMs, left - 500));
     try {
       const res = await fetch(url, { ...rest, signal: ctrl.signal, cache: "no-store" });
       const text = await res.text();
       if (res.status === 429 || res.status >= 500) {
-        if (attempt < retries) {
-          const retryAfter = Number(res.headers.get("retry-after"));
-          const wait = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 600 * 2 ** attempt;
+        const retryAfter = Number(res.headers.get("retry-after"));
+        const wait = Math.min(Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 600 * 2 ** attempt, 8000);
+        if (attempt < retries && canWait(wait)) {
           attempt++;
-          await sleep(Math.min(wait, 8000));
+          await sleep(wait);
           continue;
         }
       }
@@ -93,8 +121,8 @@ export async function fetchJson<T>(
       }
       return JSON.parse(text) as T;
     } catch (e) {
-      if (e instanceof HttpError) throw e;
-      if (attempt < retries) {
+      if (e instanceof HttpError || e instanceof DeadlineError) throw e;
+      if (attempt < retries && canWait(500 * 2 ** (attempt + 1))) {
         attempt++;
         await sleep(500 * 2 ** attempt);
         continue;

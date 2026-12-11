@@ -16,7 +16,8 @@ export interface ChecklistItem {
 export function buildChecklist(r: ScanResult): ChecklistItem[] {
   const items: ChecklistItem[] = [];
   const dod = longDate(r.dateOfDeath);
-  const stakes = r.holdings.filter((h) => h.kind === "stake");
+  // Stake accounts that still exist (an account closed after the date holds nothing today).
+  const stakes = r.holdings.filter((h) => h.kind === "stake" && h.quantity > 0);
   const lsts = r.holdings.filter((h) => h.kind === "lst" && h.group !== "spam");
   const spam = r.holdings.filter((h) => h.group === "spam");
   const hard = r.holdings.filter((h) => h.group === "hard");
@@ -49,11 +50,14 @@ export function buildChecklist(r: ScanResult): ChecklistItem[] {
 
   if (stakes.length > 0) {
     const total = stakes.reduce((s, h) => s + h.quantity, 0);
-    const locked = stakes.filter((h) => h.stake?.lockedUntil);
+    // Each account is described once: by the authority first (another address withdraws), then the lockup, then the state.
     const notWithdrawer = stakes.filter((h) => h.stake && !h.stake.walletCanWithdraw);
-    const staked = stakes.filter((h) => h.stake && (h.stake.state === "active" || h.stake.state === "activating"));
-    const leaving = stakes.filter((h) => h.stake?.state === "deactivating");
-    const free = stakes.filter((h) => h.stake && (h.stake.state === "inactive" || h.stake.state === "not-delegated") && !h.stake.lockedUntil);
+    const own = stakes.filter((h) => !h.stake || h.stake.walletCanWithdraw);
+    const locked = own.filter((h) => h.stake?.lockedUntil);
+    const open = own.filter((h) => !h.stake?.lockedUntil);
+    const staked = open.filter((h) => h.stake && (h.stake.state === "active" || h.stake.state === "activating"));
+    const leaving = open.filter((h) => h.stake?.state === "deactivating");
+    const free = open.filter((h) => h.stake && (h.stake.state === "inactive" || h.stake.state === "not-delegated"));
     const when = r.epoch?.endsInHours != null ? `when the current epoch ends (in about ${formatHours(r.epoch.endsInHours)})` : "at the end of the current epoch (epochs last about two days)";
     const parts: string[] = [`${stakes.length} stake account${stakes.length === 1 ? " holds" : "s hold"} ${total.toFixed(4)} SOL.`];
     if (staked.length > 0)
@@ -64,7 +68,9 @@ export function buildChecklist(r: ScanResult): ChecklistItem[] {
     if (free.length > 0) parts.push(`${free.length} ${free.length === 1 ? "is" : "are"} no longer staked and can be withdrawn now by whoever controls the wallet.`);
     if (locked.length > 0) parts.push(`${locked.length} ${locked.length === 1 ? "has" : "have"} a lockup and cannot be withdrawn before ${locked[0].stake!.lockedUntil}.`);
     if (notWithdrawer.length > 0)
-      parts.push(`For ${notWithdrawer.length} of them, a different address is the "withdraw authority", so this wallet alone cannot take the SOL out, and Heirloom leaves them out of the totals.`);
+      parts.push(
+        `For ${notWithdrawer.length} ${notWithdrawer.length === 1 ? "account" : "accounts"}, a different address is the "withdraw authority", so this wallet alone cannot take the SOL out, and Heirloom leaves ${notWithdrawer.length === 1 ? "it" : "them"} out of the totals.`,
+      );
     items.push({ id: "stake", title: staked.length > 0 ? "Unstake the staked SOL before moving it" : "Withdraw the SOL in stake accounts", body: parts.join(" "), urgency: "soon" });
   }
 
@@ -81,7 +87,7 @@ export function buildChecklist(r: ScanResult): ChecklistItem[] {
     items.push({
       id: "spam",
       title: `Leave the ${spam.length} spam item${spam.length === 1 ? "" : "s"} alone`,
-      body: "Do not visit websites named in these tokens or collectibles, do not \"claim\" anything, and do not approve any transaction they lead to: that is how wallets get emptied. Holding them is harmless. If you want them gone, whoever controls the wallet can burn them from their own wallet app; Heirloom's clean-up page previews those transactions.",
+      body: "Do not visit websites named in these tokens or collectibles, do not \"claim\" anything, and do not approve any transaction they lead to: that is how wallets get emptied. Holding them is harmless. If you want them gone, whoever controls the wallet can burn spam tokens from their own wallet app (Heirloom's clean-up page previews those transactions); most wallet apps can simply hide spam collectibles.",
       urgency: "soon",
     });
   }
@@ -105,7 +111,11 @@ export function buildChecklist(r: ScanResult): ChecklistItem[] {
           ? `For ${thin.map((h) => h.symbol).slice(0, 5).join(", ")}, the realistic sale value is lower than the listed value. `
           : "") +
         `${hard.length} item${hard.length === 1 ? " has" : "s have"} few buyers, no market price, or another restriction. Ask your adviser how to report them; Heirloom shows a realistic sale value where it can estimate one.` +
-        (nfts.length > 0 ? " Collectibles (NFTs) are sold one at a time on NFT marketplaces." : ""),
+        (nfts.some((h) => h.priceNow.usd !== null)
+          ? " Collectibles (NFTs) with a market are sold one at a time on NFT marketplaces."
+          : nfts.length > 0
+            ? " Collectibles with no market at all were most likely sent unasked; there is usually nothing to sell."
+            : ""),
       urgency: "anytime",
     });
   }
@@ -127,7 +137,7 @@ export function buildChecklist(r: ScanResult): ChecklistItem[] {
   items.push({
     id: "advice",
     title: "Ask a professional about tax and the estate",
-    body: `How crypto is valued and taxed in an estate depends on the country. Share the report with the estate's lawyer or accountant. Heirloom's figures${r.totals.valueAtDate > 0 ? ` (about ${usd(r.totals.valueAtDate, { cents: false })} on ${dod})` : ""} are estimates, not legal, tax or financial advice.`,
+    body: `How crypto is valued and taxed in an estate depends on the country. Share the report with the estate's lawyer or accountant. Heirloom's figures${r.rebuild.complete && r.totals.valueAtDate > 0 ? ` (about ${usd(r.totals.valueAtDate, { cents: false })} on ${dod})` : ""} are estimates, not legal, tax or financial advice.`,
     urgency: "anytime",
   });
 

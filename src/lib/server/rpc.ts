@@ -41,11 +41,38 @@ export class RpcError extends Error {
   }
 }
 
+const MAINNET_GENESIS = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
+let mainnetCheck: Promise<void> | null = null;
+
+/**
+ * Once per server instance, before the configured endpoint is used: check that it serves Solana
+ * mainnet (a custom URL could point at another network), otherwise fall back to the public RPC.
+ */
+function checkMainnet(url: string): Promise<void> {
+  mainnetCheck ??= (async () => {
+    try {
+      const res = await fetchJson<RpcResponse<string>>(url, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 0, method: "getGenesisHash", params: [] }),
+        timeoutMs: 10000,
+        retries: 1,
+      });
+      if (typeof res.result === "string" && res.result !== MAINNET_GENESIS) rejectProviderKey("not-mainnet");
+    } catch (e) {
+      if (e instanceof HttpError && (e.status === 401 || e.status === 403)) rejectProviderKey();
+      // Otherwise it cannot be checked right now; the real calls report their own errors.
+    }
+  })();
+  return mainnetCheck;
+}
+
 export async function rpc<T>(
   method: string,
   params: unknown[] | Record<string, unknown> = [],
   opts: { url?: string; timeoutMs?: number } = {},
 ): Promise<T> {
+  if (!opts.url && effectiveRpc().label !== "public") await checkMainnet(effectiveRpc().url);
   const eff = effectiveRpc();
   const url = opts.url ?? eff.url;
   const paid = url === eff.url && eff.label !== "public";
@@ -266,7 +293,14 @@ export async function getSignaturesSince(
   }
 }
 
+export interface ParsedInstruction {
+  program?: string;
+  programId: string;
+  parsed?: { type: string; info: Record<string, unknown> } | string;
+}
+
 export interface ParsedTransaction {
+  slot?: number;
   blockTime: number | null;
   meta: {
     err: unknown;
@@ -275,10 +309,12 @@ export interface ParsedTransaction {
     postBalances: number[];
     preTokenBalances?: Array<{ accountIndex: number; mint: string; owner?: string; uiTokenAmount: { amount: string; decimals: number } }>;
     postTokenBalances?: Array<{ accountIndex: number; mint: string; owner?: string; uiTokenAmount: { amount: string; decimals: number } }>;
+    innerInstructions?: Array<{ index: number; instructions: ParsedInstruction[] }>;
   } | null;
   transaction: {
     message: {
       accountKeys: Array<{ pubkey: string; signer: boolean; writable: boolean }>;
+      instructions?: ParsedInstruction[];
     };
   };
 }

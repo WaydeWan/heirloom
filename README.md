@@ -30,7 +30,7 @@ Screenshots use the sample wallet: the public treasury of a Solana DAO, not a pe
    - *Spam or scam, don't touch*: links and bait words in names, copies of CoinGecko-listed tokens (including look-alike letters from other alphabets and invisible characters), CoinGecko honeypot flags, and unrequested copies of real tokens. For compressed NFTs the description is read too: bait with a web address, invisible characters or look-alike letters hidden in the words (their creators verify their own "collections", so that flag proves nothing). A token or collectible that is merely worthless, with no sign of bait, goes to "hard to sell" instead.
 5. **A printable estate report** (print-styled page, save as PDF) and a **CSV** for the accountant.
 6. **A next-steps checklist** in plain words: unstaking, deposits to reclaim, spam to leave alone, records to keep, other wallets to look for. Sources for each fact: [docs/checklist-facts.md](docs/checklist-facts.md).
-7. **A family letter, for planning ahead.** A living owner enters their own public address and prints a one-page map for their family: what the wallet holds, what is easy to miss, what to do, and blanks to fill in by hand (where the recovery phrase is kept, who to call). Nothing private is typed into the site and nothing is locked in a contract. It is not a will: it does not decide who inherits, it helps whoever does.
+7. **A family letter, for planning ahead.** A living owner enters their own public address and prints a short map for their family (usually one page, with the handwritten part on a second page when the list is long): what the wallet holds, what is easy to miss, what to do, and blanks to fill in by hand (where the recovery phrase is kept, who to call). Nothing private is typed into the site and nothing is locked in a contract. It is not a will: it does not decide who inherits, it helps whoever does.
 8. **Optional clean-up.** A read-only mainnet preview builds the transactions that would close the empty accounts and burn the spam and runs them through Solana's transaction simulator (it reports whether each would succeed and how much SOL would come back; nothing is signed or sent). A devnet practice flow lets a connected wallet sign the real close and burn transactions.
 
 ## How the CoinGecko API is used
@@ -50,14 +50,14 @@ CoinGecko data drives every value, every "hard to sell" estimate and most spam s
 | Catching copies of real tokens: names, symbols and Solana addresses of every listed coin | `GET /coins/list?include_platform=true` |
 | NFT collections, floor price today and on the date of death | `GET /nfts/list`, `GET /nfts/{id}`, `GET /nfts/{id}/market_chart` |
 
-The realistic sale value of a thinly traded token comes from its total trading liquidity across all pools (`total_reserve_in_usd`, `R`): treating that liquidity as one balanced pool, selling a holding with face value `F` brings about `F·R/(R+F)` before fees. When the total is missing, the price impact of the most liquid pool (from `include_composition`) is used instead. Both are labelled as rough estimates.
+The realistic sale value of a thinly traded token comes from its total trading liquidity across all pools (`total_reserve_in_usd`, `R`): `R` counts both sides of every pool, so treated as one balanced pool the seller is paid from the other half, and selling a holding with face value `F` brings about `F·(R/2)/(R/2+F) = F·R/(R+2F)` before fees. When the total is missing, the price impact of the most liquid pool (from `include_composition`) is used instead. Both are labelled as rough estimates.
 
 ## Measured: how accurate is it?
 
 Both numbers reproduce from the scripts and data in this repo ([docs/measurements.md](docs/measurements.md)).
 
 - **Date-of-death prices.** For 21 Solana tokens that also trade on Coinbase or Kraken, on 45 dates from January 2025 to November 2026 (933 token-days), Heirloom's end-of-day price was within 1% of the exchange's daily close 95.1% of the time and within 5% 99.1% of the time (median difference 0.14%). Cross-checking CoinGecko's aggregated price against the on-chain close lifts the 5% figure from 96.9%; the largest remaining difference (24%, TRUMP on one date) is a case where the on-chain close was the outlier, and Heirloom shows both prices there.
-- **False alarms.** Of Jupiter's 3,842 verified tokens, Heirloom labels 1 as spam (0.03%) when the token was held on the date of death, and 6 (0.16%) in a worst case where every token arrived afterwards. The first run flagged 15; three rules were changed after seeing those cases, so this is not an independent test (details in the doc).
+- **False alarms.** Of Jupiter's 3,842 verified tokens, Heirloom labels 1 as spam (0.03%) when the token was held on the date of death, and 6 (0.16%) in a worst case where every token arrived afterwards. An earlier run flagged 15 (listed in the doc; its full output was not kept); three rules were changed after seeing those cases, so this is not an independent test.
 
 ## How Solana is used
 
@@ -104,7 +104,8 @@ node --conditions=react-server --import tsx scripts/scan-cli.ts <address> <YYYY-
 ## Limits
 
 - One Solana wallet at a time. Exchange balances and other blockchains are not visible.
-- Holdings on the date of death are rebuilt from up to 400 transactions after that date within about 35 seconds (60 transactions on the public RPC). A wallet with more activity than that is shown with today's quantities, and the date-of-death total is marked approximate.
+- Holdings on the date of death are rebuilt from up to 400 transactions after that date within about 35 seconds (60 transactions on the public RPC), plus the history of up to 20 stake accounts. When a wallet had more activity than that, Heirloom says what it held on that date is not known and gives no total for it (each item still shows its price on that date), and the check for use of the wallet's key covers only the most recent transactions, which the page says.
+- Compressed collectibles' history is not rebuilt, so whether each one was held on the date is unknown and they are left out of the date-of-death total. CoinGecko lists no Solana collection addresses, so collections are matched by name and compressed collectibles never get a floor price that way.
 - Staked SOL on the date of death includes the staking rewards added since; rewards are not transactions, so they cannot be reversed.
 - Deposits in DeFi apps appear only as the receipt tokens those apps issue, often without a price.
 - Values are market estimates, not appraisals. Heirloom is not legal, tax or financial advice.

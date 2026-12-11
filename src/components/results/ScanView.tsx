@@ -132,8 +132,9 @@ function Results({ r, isSample, sampleNote }: { r: ScanResult; isSample: boolean
   const checklist = useMemo(() => buildChecklist(r), [r]);
   const groups: Group[] = ["value", "hard", "spam"];
   const byGroup = (g: Group) => r.holdings.filter((h) => h.group === g);
-  const stakes = r.holdings.filter((h) => h.kind === "stake");
+  const stakes = r.holdings.filter((h) => h.kind === "stake" && h.quantity > 0);
   const signed = r.ownerActivityAfterDate?.signedByOwner ?? 0;
+  const signedCheckPartial = Boolean(r.ownerActivityAfterDate?.incomplete);
   const closable = r.emptyAccounts.filter((e) => e.closable);
   // The biggest quantity changes after the date (spam left out), by today's value of the change.
   const changesSince = r.holdings
@@ -151,7 +152,8 @@ function Results({ r, isSample, sampleNote }: { r: ScanResult; isSample: boolean
     .filter((c) => c.weight >= 1)
     .sort((a, b) => b.weight - a.weight)
     .slice(0, 4);
-  const reportHref = `/report?address=${encodeURIComponent(r.address)}&date=${r.dateOfDeath}`;
+  // A lookup by .sol name keeps the name, so the report says how the wallet was found.
+  const reportHref = `/report?address=${encodeURIComponent(r.inputName ?? r.address)}&date=${r.dateOfDeath}`;
 
   function downloadCsv() {
     const blob = new Blob([toCsv(r)], { type: "text/csv;charset=utf-8" });
@@ -195,17 +197,21 @@ function Results({ r, isSample, sampleNote }: { r: ScanResult; isSample: boolean
       <section className="mt-6 grid gap-4 md:grid-cols-2">
         <BigNumber
           label={`Worth on ${dodLabel}`}
-          value={r.totals.valueAtDate}
-          note={[
+          value={r.rebuild.complete ? r.totals.valueAtDate : null}
+          note={
             r.rebuild.complete
-              ? "Value at the end of that day (UTC), from the quantities held then, excluding spam."
-              : "Approximate: the wallet's history could not be fully rebuilt, so today's quantities are used. Excludes spam.",
-            r.totals.unpricedAtDateCount > 0
-              ? `${r.totals.unpricedAtDateCount} item${r.totals.unpricedAtDateCount === 1 ? "" : "s"} without a price for that day ${r.totals.unpricedAtDateCount === 1 ? "is" : "are"} not included.`
-              : "",
-          ]
-            .filter(Boolean)
-            .join(" ")}
+              ? [
+                  "Value at the end of that day (UTC), from the quantities held then, excluding spam.",
+                  r.totals.unpricedAtDateCount > 0
+                    ? `${r.totals.unpricedAtDateCount} item${r.totals.unpricedAtDateCount === 1 ? " is" : "s are"} not included: no price for that day, or not known to be held then.`
+                    : "",
+                ]
+                  .filter(Boolean)
+                  .join(" ")
+              : r.rebuild.reason === "too-much-activity"
+                ? "Not worked out: the wallet had too much activity after that date to rebuild what it held then. Each item still shows its price on that date."
+                : "Not worked out this time: part of the wallet's history could not be read. Run the lookup again in a minute."
+          }
         />
         <BigNumber label="Worth today" value={r.totals.valueNow} note="Today's prices, using realistic sale values for hard-to-sell items, excluding spam." />
       </section>
@@ -231,7 +237,7 @@ function Results({ r, isSample, sampleNote }: { r: ScanResult; isSample: boolean
               <div className={`text-sm font-semibold ${m.tone}`}>{m.title}</div>
               <div className="num mt-1 text-[15px] text-ink">
                 {t.count} item{t.count === 1 ? "" : "s"}
-                {g !== "spam" ? ` · ${usd(t.atDate, { cents: false })} on the date` : ""}
+                {g !== "spam" && r.rebuild.complete ? (t.atDate > 0 ? ` · ${usd(t.atDate, { cents: false })} on the date` : " · no price on the date") : ""}
               </div>
             </a>
           );
@@ -279,8 +285,15 @@ function Results({ r, isSample, sampleNote }: { r: ScanResult; isSample: boolean
         <section className="mt-6 space-y-3">
           {signed > 0 && (
             <Alert tone="spam" title={`This wallet was used after ${dodLabel}`}>
+              {signedCheckPartial ? "At least " : ""}
               {signed} transaction{signed === 1 ? " was" : "s were"} signed with this wallet&apos;s key after the date of death. If the family or executor
               did not do this, someone else may have the recovery phrase. Tell the estate&apos;s lawyer straight away.
+            </Alert>
+          )}
+          {signed === 0 && signedCheckPartial && !r.programControlled && (
+            <Alert tone="accent" title="Use of the wallet's key could only be partly checked">
+              The wallet had too many transactions after {dodLabel} to check them all. None of the most recent ones were signed with its key, but Heirloom cannot
+              rule out earlier use. If that matters, ask an adviser to review the full history.
             </Alert>
           )}
           {stakes.length > 0 && (
@@ -289,7 +302,9 @@ function Results({ r, isSample, sampleNote }: { r: ScanResult; isSample: boolean
                 ? "Staked SOL is easy to miss: many wallet apps show it separately, and it has to be unstaked before it can be moved. See the next steps below."
                 : stakes.some((h) => h.stake?.state === "deactivating")
                   ? "Stake accounts are easy to miss: many wallet apps show them separately. This SOL is already being unstaked; see the next steps below."
-                  : "Stake accounts are easy to miss: many wallet apps show them separately. This SOL is no longer staked, so it can be withdrawn without waiting; see the next steps below."}
+                  : stakes.every((h) => h.stake?.walletCanWithdraw && !h.stake.lockedUntil)
+                    ? "Stake accounts are easy to miss: many wallet apps show them separately. This SOL is no longer staked, so it can be withdrawn without waiting; see the next steps below."
+                    : "Stake accounts are easy to miss: many wallet apps show them separately. This SOL is no longer staked, but a lockup or a different withdraw authority applies to some of it; see the next steps below."}
             </Alert>
           )}
           {closable.length > 0 && (
@@ -329,11 +344,27 @@ function Results({ r, isSample, sampleNote }: { r: ScanResult; isSample: boolean
                   onClick={() => setExpanded((e) => ({ ...e, [g]: true }))}
                   className="w-full border-t border-line px-4 py-3 text-left text-sm font-medium text-accent hover:bg-paper"
                 >
-                  Show all {list.length} ({list.length - LIST_LIMIT[g]} more{g === "spam" ? ", all to leave alone" : ""})
+                  Show all {list.length} ({list.length - LIST_LIMIT[g]} more
+                  {g === "spam"
+                    ? ", all to leave alone"
+                    : list.slice(LIST_LIMIT[g]).every((h) => h.kind === "nft" && h.priceNow.usd === null)
+                      ? ", all collectibles with no market"
+                      : ""}
+                  )
                 </button>
               )}
             </div>
-            <p className="mt-2 text-xs text-muted">Click any row to see why it is in this group and where each price came from.</p>
+            <p className="mt-2 text-xs text-muted">
+              Click any row to see why it is in this group and where each price came from. Prices: data provided by{" "}
+              <a className="underline underline-offset-2" href="https://www.coingecko.com" target="_blank" rel="noreferrer">
+                CoinGecko
+              </a>
+              ; on-chain data provided by{" "}
+              <a className="underline underline-offset-2" href="https://www.geckoterminal.com" target="_blank" rel="noreferrer">
+                GeckoTerminal
+              </a>
+              .
+            </p>
           </section>
         );
       })}
@@ -373,7 +404,7 @@ function Results({ r, isSample, sampleNote }: { r: ScanResult; isSample: boolean
             <li>
               {r.rebuild.complete
                 ? `Quantities on ${dodLabel} are rebuilt from the wallet's transactions after that date.`
-                : `Quantities on ${dodLabel} could not be fully rebuilt; today's quantities are used where noted.`}
+                : `What the wallet held on ${dodLabel} could not be rebuilt, so no values are given for that date; each item's price on that date is still listed.`}
             </li>
             <li>Prices on the date are the last CoinGecko price before midnight UTC at the end of that day.</li>
             {r.caveats.map((c) => (
@@ -402,11 +433,13 @@ function Results({ r, isSample, sampleNote }: { r: ScanResult; isSample: boolean
   );
 }
 
-function BigNumber({ label, value, note }: { label: string; value: number; note: string }) {
+function BigNumber({ label, value, note }: { label: string; value: number | null; note: string }) {
   return (
     <div className="rounded-xl border border-line bg-card px-6 py-5 shadow-sm">
       <div className="text-sm text-muted">{label}</div>
-      <div className="num mt-1 font-serif text-4xl font-semibold tracking-tight text-ink">{usd(value, { cents: value < 100 })}</div>
+      <div className="num mt-1 font-serif text-4xl font-semibold tracking-tight text-ink">
+        {value === null ? <span className="text-muted">Not known</span> : usd(value, { cents: value < 100 })}
+      </div>
       <div className="mt-1 text-xs text-muted">{note}</div>
     </div>
   );

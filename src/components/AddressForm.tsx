@@ -10,6 +10,10 @@ const NAME_RE = /^[a-z0-9-_]{1,63}\.sol$/i;
 function todayIso(): string {
   return new Date().toISOString().slice(0, 10);
 }
+/** The latest date the picker offers: the day must be over everywhere (UTC), as the lookup values the end of it. */
+function latestIso(): string {
+  return new Date(Date.now() - 86400_000).toISOString().slice(0, 10);
+}
 
 export function AddressForm() {
   const router = useRouter();
@@ -23,6 +27,7 @@ export function AddressForm() {
       // Never keep a pasted recovery phrase or private key in state.
       setAddress("");
       setPhraseWarning(true);
+      setError(null);
       return;
     }
     setPhraseWarning(false);
@@ -53,7 +58,7 @@ export function AddressForm() {
   }
 
   return (
-    <form onSubmit={submit} className="space-y-5" noValidate>
+    <form onSubmit={submit} action="#" className="space-y-5" noValidate>
       <div>
         <label htmlFor="address" className="block text-sm font-medium text-ink">
           Their Solana wallet address
@@ -61,9 +66,10 @@ export function AddressForm() {
         <p id="address-help" className="mt-1 text-sm text-muted">
           A long string of letters and numbers, or a name ending in .sol. You can usually find it in their wallet app, an exchange withdrawal email, or a note.
         </p>
+        {/* No name attributes: if the form were ever submitted without this page's script (slow network,
+            scripts off), the browser would put named fields in the URL. */}
         <input
           id="address"
-          name="address"
           autoComplete="off"
           spellCheck={false}
           aria-describedby="address-help"
@@ -88,10 +94,9 @@ export function AddressForm() {
         </p>
         <input
           id="date"
-          name="date"
           type="date"
           min="2020-03-16"
-          max={todayIso()}
+          max={latestIso()}
           aria-describedby="date-help"
           value={date}
           onChange={(e) => setDate(e.target.value)}

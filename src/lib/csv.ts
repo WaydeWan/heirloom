@@ -1,4 +1,5 @@
 import { SOURCE_LABEL } from "./format";
+import { SAMPLES } from "./samples";
 import type { ScanResult } from "./types";
 
 function cell(v: unknown): string {
@@ -26,6 +27,7 @@ export function toCsv(r: ScanResult): string {
     "quantity_today",
     "price_today_usd",
     "price_today_source",
+    "price_today_time_utc",
     "value_today_usd",
     "realistic_sale_value_today_usd",
     "reasons",
@@ -48,6 +50,7 @@ export function toCsv(r: ScanResult): string {
         h.quantity,
         h.priceNow.usd,
         SOURCE_LABEL[h.priceNow.source],
+        h.priceNow.at,
         h.valueNow,
         h.sale?.usd ?? "",
         h.reasons.join(" "),
@@ -56,12 +59,23 @@ export function toCsv(r: ScanResult): string {
   }
   for (const e of r.emptyAccounts) {
     const what = e.closable ? "can be reclaimed by closing it" : `cannot be reclaimed by this wallet: ${e.why ?? "see the report"}`;
-    rows.push(["empty account (rent deposit)", "empty", "", "", e.address, 0, "", "", "", "", "", 0, "", "", "", "", `Holds ${(e.lamports / 1e9).toFixed(6)} SOL of deposit, which ${what}`].map(cell));
+    rows.push(["empty account (rent deposit)", "empty", "", "", e.address, 0, "", "", "", "", "", 0, "", "", "", "", "", `Holds ${(e.lamports / 1e9).toFixed(6)} SOL of deposit, which ${what}`].map(cell));
   }
   rows.push([]);
   rows.push(["Notes"].map(cell));
+  const sample = SAMPLES.find((s) => s.address === r.address);
+  if (sample) rows.push([`Sample wallet: ${sample.note} The date is an example, not a real date of death.`].map(cell));
   rows.push([`Wallet ${r.address}; date of death ${r.dateOfDeath} (values at 23:59:59 UTC that day); generated ${r.generatedAt}.`].map(cell));
-  rows.push([r.rebuild.complete ? "Quantities on the date were rebuilt from the wallet's transaction history after that date." : "Quantities on the date could not be fully rebuilt; today's quantities are used where noted."].map(cell));
+  if (r.inputName) {
+    rows.push([`The wallet was found from the name ${r.inputName}: it is the wallet that owns the name today. If the name changed hands after the date of death, this may not be the person's wallet.`].map(cell));
+  }
+  rows.push(
+    [
+      r.rebuild.complete
+        ? "Quantities on the date were rebuilt from the wallet's transaction history after that date."
+        : "What the wallet held on the date could not be rebuilt, so no values are given for that date; prices on that date are listed.",
+    ].map(cell),
+  );
   for (const c of r.caveats) rows.push([c].map(cell));
   rows.push(["Data provided by CoinGecko (https://www.coingecko.com/en/api). On-chain data provided by GeckoTerminal (https://www.geckoterminal.com). Wallet contents read from the Solana blockchain."].map(cell));
   rows.push(["Estimates only; not legal, tax or financial advice."].map(cell));

@@ -90,8 +90,9 @@ export async function cg<T>(
   params: Record<string, string | number | boolean | undefined>,
   opts: { family: string; ttlMs: number },
 ): Promise<T> {
+  const sentAs = cgMode();
   const { url, headers } = buildUrl(path, params);
-  const cacheKey = `${cgMode()}|${path}|${JSON.stringify(params)}`;
+  const cacheKey = `${sentAs}|${path}|${JSON.stringify(params)}`;
   const hit = cache.get(cacheKey);
   if (hit !== undefined) return hit as T;
   if (refused.has(opts.family)) throw new CgError(403, opts.family, `CoinGecko refused ${opts.family} earlier in this session`);
@@ -106,8 +107,8 @@ export async function cg<T>(
   } catch (e) {
     if (e instanceof HttpError) {
       // CoinGecko tells Demo keys sent to the Pro server to use the public server instead.
-      if (cgMode() === "pro" && !demoDetected && (e.status === 400 || e.status === 401) && /demo/i.test(e.body ?? "")) {
-        demoDetected = true;
+      if (sentAs === "pro" && (e.status === 400 || e.status === 401) && /demo/i.test(e.body ?? "")) {
+        demoDetected = true; // other requests in flight may have set it already
         return cg<T>(path, params, opts);
       }
       if (e.status === 401 || e.status === 403) refused.add(opts.family);

@@ -1,7 +1,8 @@
 import { scanWallet } from "@/lib/server/scan";
 import { resolveSolName } from "@/lib/server/sns";
 import { clientIp, endScan, isSolName, isValidAddress, rateLimit, tryStartScan } from "@/lib/server/guard";
-import { TtlCache } from "@/lib/server/http";
+import { requestDeadline, TtlCache } from "@/lib/server/http";
+import { redact } from "@/lib/server/env";
 import type { ScanEvent, ScanResult } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -41,42 +42,51 @@ export async function POST(req: Request) {
     return new Response(line({ type: "result", result: cached }), { headers: { "content-type": "application/x-ndjson; charset=utf-8" } });
   }
 
+  // Busy first: a lookup turned away because the server is busy does not use up the visitor's allowance.
+  if (!tryStartScan()) return jsonError(503, "Heirloom is busy with other lookups right now. Please try again in a minute.");
   const ip = clientIp(req);
   const rl = rateLimit(`scan:${ip}`, 20, 10 * 60_000);
   if (!rl.ok) {
+    endScan();
     return jsonError(429, `Too many lookups from your connection. Please wait ${Math.ceil(rl.retryAfterSec / 60)} minute(s) and try again.`, {
       "retry-after": String(rl.retryAfterSec),
     });
   }
-  if (!tryStartScan()) return jsonError(503, "Heirloom is busy with other lookups right now. Please try again in a minute.");
 
+  // On Vercel everything the scan starts must finish inside the 60-second limit, leaving time to send
+  // the result; on someone's own machine there is no such limit, so slow keyless lookups get longer.
+  const deadline = Date.now() + (process.env.VERCEL ? 52_000 : 150_000);
   const stream = new ReadableStream<Uint8Array>({
-    async start(controller) {
-      try {
-        let address = rawAddress;
-        let inputName: string | null = null;
-        if (isSolName(rawAddress)) {
-          controller.enqueue(line({ type: "progress", step: `Looking up ${rawAddress.toLowerCase()}` }));
-          const resolved = await resolveSolName(rawAddress);
-          if (!resolved) {
-            controller.enqueue(line({ type: "error", message: `We couldn't find the name ${rawAddress}. Check the spelling, or paste the wallet address instead.` }));
-            return;
+    start(controller) {
+      return requestDeadline.run(deadline, async () => {
+        try {
+          let address = rawAddress;
+          let inputName: string | null = null;
+          if (isSolName(rawAddress)) {
+            controller.enqueue(line({ type: "progress", step: `Looking up ${rawAddress.toLowerCase()}` }));
+            const resolved = await resolveSolName(rawAddress);
+            if (!resolved) {
+              controller.enqueue(line({ type: "error", message: `We couldn't find the name ${rawAddress}. Check the spelling, or paste the wallet address instead.` }));
+              return;
+            }
+            address = resolved;
+            inputName = rawAddress.toLowerCase();
           }
-          address = resolved;
-          inputName = rawAddress.toLowerCase();
+          for await (const ev of scanWallet({ address, inputName, dateOfDeath: date })) {
+            // Results a retry could improve (a price or part of the history did not load) are not kept.
+            const retryable = ev.type === "result" && (ev.result.pricesIncomplete || ev.result.rebuild.reason === "lookup-failed" || ev.result.rebuild.reason === "time-limit");
+            if (ev.type === "result" && !retryable) resultCache.set(cacheKey, ev.result, 10 * 60_000);
+            controller.enqueue(line(ev));
+          }
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : "Unknown error";
+          console.error("scan failed:", redact(msg));
+          controller.enqueue(line({ type: "error", message: "Something went wrong while reading the blockchain. Please try again in a minute." }));
+        } finally {
+          endScan();
+          controller.close();
         }
-        for await (const ev of scanWallet({ address, inputName, dateOfDeath: date })) {
-          if (ev.type === "result" && !ev.result.pricesIncomplete) resultCache.set(cacheKey, ev.result, 10 * 60_000);
-          controller.enqueue(line(ev));
-        }
-      } catch (e) {
-        const msg = e instanceof Error ? e.message : "Unknown error";
-        console.error("scan failed:", msg);
-        controller.enqueue(line({ type: "error", message: "Something went wrong while reading the blockchain. Please try again in a minute." }));
-      } finally {
-        endScan();
-        controller.close();
-      }
+      });
     },
   });
   return new Response(stream, {

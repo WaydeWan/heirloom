@@ -28,38 +28,52 @@ function keyInUrl(v: string): string | null {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const HELIUS_HOST = /(^|\.)helius-rpc\.com$|(^|\.)helius\.xyz$/i;
+const TEST_NETWORK = /devnet|testnet/i;
+
+function parsedUrl(v: string): URL | null {
+  try {
+    return new URL(v);
+  } catch {
+    return null;
+  }
+}
 const PUBLIC: RpcSettings = { rpcUrl: PUBLIC_MAINNET, rpcLabel: "public", heliusKey: null, warning: null };
 
 export function rpcSettings(env: { HELIUS_API_KEY?: string; SOLANA_RPC_URL?: string }): RpcSettings {
   const heliusRaw = tidyEnv(env.HELIUS_API_KEY);
   let heliusWarning: string | null = null;
   if (heliusRaw) {
-    const key = /^https?:\/\//i.test(heliusRaw) ? keyInUrl(heliusRaw) : heliusRaw;
+    const isUrl = /^https?:\/\//i.test(heliusRaw);
+    const u = isUrl ? parsedUrl(heliusRaw) : null;
+    // Take a key out of a URL only when the URL is Helius's: never send another provider's credential to Helius.
+    const key = !isUrl ? heliusRaw : u && HELIUS_HOST.test(u.hostname) ? keyInUrl(heliusRaw) : null;
     if (key) {
+      const notes: string[] = [];
+      if (!UUID.test(key)) notes.push("HELIUS_API_KEY does not look like a Helius API key (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx); trying it anyway.");
+      if (u && TEST_NETWORK.test(u.hostname)) notes.push("HELIUS_API_KEY was a test-network URL; Heirloom reads mainnet, so its key is used with Helius's mainnet endpoint.");
       return {
         // A key works on every Helius network; Heirloom always reads mainnet.
         rpcUrl: `https://mainnet.helius-rpc.com/?api-key=${encodeURIComponent(key)}`,
         rpcLabel: "helius",
         heliusKey: key,
-        warning: UUID.test(key) ? null : "HELIUS_API_KEY does not look like a Helius API key (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx); trying it anyway.",
+        warning: notes.length > 0 ? notes.join(" ") : null,
       };
     }
-    heliusWarning = "HELIUS_API_KEY holds a URL without an api-key; ignored.";
+    heliusWarning = isUrl && u && !HELIUS_HOST.test(u.hostname) ? "HELIUS_API_KEY holds a URL that is not a Helius URL; ignored." : "HELIUS_API_KEY holds a URL without an api-key; ignored.";
   }
 
   const custom = tidyEnv(env.SOLANA_RPC_URL);
   if (custom) {
-    let host = "";
-    try {
-      host = new URL(custom).hostname;
-    } catch {
-      host = "";
-    }
-    if (!host) return { ...PUBLIC, warning: "SOLANA_RPC_URL is not a valid URL; using the public Solana RPC." };
-    if (/devnet|testnet/i.test(host)) {
+    const u = parsedUrl(custom);
+    const host = u?.hostname ?? "";
+    if (!u || !host) return { ...PUBLIC, warning: "SOLANA_RPC_URL is not a valid URL; using the public Solana RPC." };
+    // Test networks show in the host ("devnet.example.com") or the path ("/solana/devnet"). The server
+    // also checks the network's genesis hash before using a configured endpoint.
+    if (TEST_NETWORK.test(host) || TEST_NETWORK.test(u.pathname)) {
       return { ...PUBLIC, warning: "SOLANA_RPC_URL points to a test network, but Heirloom reads mainnet; using the public Solana RPC." };
     }
-    const isHelius = /(^|\.)helius-rpc\.com$/i.test(host);
+    const isHelius = HELIUS_HOST.test(host);
     return { rpcUrl: custom, rpcLabel: isHelius ? "helius" : "custom", heliusKey: isHelius ? keyInUrl(custom) : null, warning: heliusWarning };
   }
   return { ...PUBLIC, warning: heliusWarning };

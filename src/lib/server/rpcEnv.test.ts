@@ -43,3 +43,25 @@ describe("RPC settings", () => {
     expect(rpcSettings({}).rpcLabel).toBe("public");
   });
 });
+
+describe("RPC settings: other providers and networks", () => {
+  it("never takes a key out of another provider's URL to send it to Helius", () => {
+    const s = rpcSettings({ HELIUS_API_KEY: `https://rpc.example.com/?api-key=${K}` });
+    expect(s.rpcLabel).toBe("public");
+    expect(s.heliusKey).toBeNull();
+    expect(s.warning).toMatch(/not a Helius URL/);
+    expect(s.warning).not.toContain(K);
+  });
+
+  it("refuses a test network named in the URL's path", () => {
+    const s = rpcSettings({ SOLANA_RPC_URL: "https://rpc.example.com/solana/devnet/abc123" });
+    expect(s.rpcUrl).toBe(PUBLIC_MAINNET);
+    expect(s.warning).toMatch(/test network/);
+  });
+
+  it("uses a devnet Helius URL's key on mainnet, and says so", () => {
+    const s = rpcSettings({ HELIUS_API_KEY: `https://devnet.helius-rpc.com/?api-key=${K}` });
+    expect(s.rpcUrl).toBe(`https://mainnet.helius-rpc.com/?api-key=${K}`);
+    expect(s.warning).toMatch(/test-network URL/);
+  });
+});

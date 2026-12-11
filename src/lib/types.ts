@@ -90,6 +90,7 @@ export interface RiskFlag {
     | "unverified-nft-collection"
     | "description-has-bait"
     | "description-disguised"
+    | "same-batch-as-bait"
     | "thin-liquidity"
     | "no-recent-trades";
   /** Plain-language reason shown to the heir. */

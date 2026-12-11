@@ -9,6 +9,10 @@ export interface ClassifyInput {
   kind: "sol" | "stake" | "lst" | "token" | "nft";
   /** For stake accounts: whether the SOL is still staked. */
   stakeState?: "activating" | "active" | "deactivating" | "inactive" | "not-delegated";
+  /** For stake accounts: the date a lockup ends, when one is still in force. */
+  stakeLockedUntil?: string | null;
+  /** For stake accounts: whether this wallet is the withdraw authority (default true). */
+  stakeWalletCanWithdraw?: boolean;
   name: string;
   symbol: string;
   mint: string | null;
@@ -69,10 +73,19 @@ const NFT_TLDS =
 const NFT_LINK_RE = new RegExp(String.raw`(https?:\/\/|www\.|t\.me\/|\b[a-z0-9][a-z0-9-]*\.(?:${NFT_TLDS})\b)`, "i");
 // In a name, bait words alone are enough. In a description they must come with a web address,
 // hidden text or a gift/money emoji, because genuine collections also talk about rewards and events.
-const NFT_NAME_BAIT_RE = /(claim|eligible|voucher|airdrop|giveaway|jackpot|lucky ?box|drop ?box|mystery ?box|unbox|reward|whitelist|redeem|free mint|\$gift|gift ?box|mint now)/i;
-const NFT_DESC_BAIT_RE =
-  /(claim|eligible|voucher|airdrop|giveaway|jackpot|lucky ?box|drop ?box|mystery ?box|unbox|reward|whitelist|redeem|free mint|congrat|winner|connect (?:your )?wallet|receive your|don'?t miss)/i;
+// Distinctive bait words count anywhere ("JupAirdrop"); short common ones only at the start of a word,
+// so "Reclaimed Wood" is not "claim". Glued capitalised words are split first ("JupClaim" -> "Jup Claim").
+const NFT_GLUED_BAIT = "airdrop|giveaway|voucher|jackpot|whitelist|unbox|lucky ?box|drop ?box|mystery ?box|gift ?box|free ?mint|mint ?now";
+const NFT_WORD_BAIT = "claim|reward|redeem|eligible";
+const NFT_NAME_BAIT_RE = new RegExp(String.raw`(?:${NFT_GLUED_BAIT})|\$gift|\b(?:${NFT_WORD_BAIT})`, "i");
+// In a description, a winner's badge or a congratulation that links to its project is not bait.
+const NFT_DESC_BAIT_RE = new RegExp(String.raw`(?:${NFT_GLUED_BAIT})|\b(?:${NFT_WORD_BAIT})|\bconnect (?:your )?wallet`, "i");
 const NFT_BAIT_EMOJI_RE = /[✅✔🎁💰]/u;
+
+/** Split glued capitalised words ("JupClaim" -> "Jup Claim") so word checks see them. */
+function splitGlued(s: string): string {
+  return s.normalize("NFKC").replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2");
+}
 
 /** Make hidden or look-alike text readable for the checks: drop invisible characters, map look-alike letters and dots. */
 function readable(s: string): string {
@@ -84,11 +97,14 @@ function readable(s: string): string {
   return out;
 }
 
-/** Flags from a collectible's name and description. Exported for tests. */
-export function collectibleTextFlags(name: string, description: string | null | undefined, existing: RiskFlag[]): RiskFlag[] {
+/**
+ * Flags from a collectible's name, symbol and description (pass null as the description to check the
+ * name and symbol only). Exported for tests.
+ */
+export function collectibleTextFlags(name: string, description: string | null | undefined, existing: RiskFlag[], symbol = ""): RiskFlag[] {
   const flags: RiskFlag[] = [];
   const has = (c: RiskFlag["code"]) => existing.some((f) => f.code === c);
-  const n = readable(name);
+  const n = readable(splitGlued(`${name} ${symbol}`.trim()));
   if (!has("name-has-link") && NFT_LINK_RE.test(n)) {
     flags.push({
       code: "name-has-link",
@@ -96,7 +112,7 @@ export function collectibleTextFlags(name: string, description: string | null | 
       strength: "strong",
     });
   }
-  if (!has("name-has-bait-words") && (NFT_NAME_BAIT_RE.test(n) || NFT_BAIT_EMOJI_RE.test(name))) {
+  if (!has("name-has-bait-words") && (NFT_NAME_BAIT_RE.test(n) || NFT_BAIT_EMOJI_RE.test(`${name}${symbol}`))) {
     flags.push({
       code: "name-has-bait-words",
       text: "Its name uses bait such as \"reward\", \"giveaway\" or \"airdrop\". Collectibles like this are sent unasked to make people visit a site and approve a transaction.",
@@ -105,7 +121,7 @@ export function collectibleTextFlags(name: string, description: string | null | 
   }
   const raw = (description ?? "").trim();
   if (!raw) return flags;
-  const d = readable(raw);
+  const d = readable(splitGlued(raw));
   const disguised = hasInvisibleChars(raw) || hasMixedScript(raw);
   if (disguised) {
     flags.push({
@@ -178,12 +194,15 @@ export function classify(input: ClassifyInput): ClassifyOutput {
   }
   if (input.kind === "stake") {
     const st = input.stakeState;
+    const locked = input.stakeLockedUntil ? ` A lockup prevents withdrawing it before ${input.stakeLockedUntil}.` : "";
+    const who = input.stakeWalletCanWithdraw === false ? " A different address is the withdraw authority, so this wallet cannot take it out on its own." : "";
+    const free = !locked && !who;
     const reason =
       st === "inactive" || st === "not-delegated"
-        ? "SOL in a stake account that is no longer staked, so it can be withdrawn without waiting. Valued at the SOL market price."
+        ? `SOL in a stake account that is no longer staked${free ? ", so it can be withdrawn without waiting" : ""}. Valued at the SOL market price.${locked}${who}`
         : st === "deactivating"
-          ? "SOL in a stake account that is being unstaked; it can usually be withdrawn after the current epoch ends. Valued at the SOL market price."
-          : "Staked SOL: SOL lent to a validator to earn rewards. Valued at the SOL market price. It has to be unstaked before it can be moved.";
+          ? `SOL in a stake account that is being unstaked; ${free ? "it can usually be withdrawn after the current epoch ends" : "unstaking usually completes when the current epoch ends"}. Valued at the SOL market price.${locked}${who}`
+          : `Staked SOL: SOL lent to a validator to earn rewards. Valued at the SOL market price. It has to be unstaked before it can be moved.${locked}${who}`;
     return { group: "value", reasons: [reason], flags };
   }
 
@@ -214,11 +233,12 @@ export function classify(input: ClassifyInput): ClassifyOutput {
     // Sharing a name is not enough on its own: genuine projects sometimes share names (e.g. a
     // staked-SOL token from an exchange). A copy is spam when it also arrived unrequested or uses bait.
     const baited = flags.some((f) => f.code === "name-has-link" || f.code === "name-has-bait-words");
-    if (la.copiesName && !already) {
+    const byName = la.copiesName ? foldName(input.name) === foldName(la.copiesName.name) : false;
+    if (la.copiesName && !already && (byName || input.kind !== "nft")) {
       const strong = thinOrNone && (input.arrivedAfterDate || baited);
       flags.push({
         code: "copies-listed-name",
-        text: `It uses the name of ${la.copiesName.name}, a token listed on CoinGecko, but it is a different token with a different address.${strong ? " Copies like this are worth nothing." : ""}`,
+        text: `${byName ? "It uses the name of" : "Its symbol is the name of"} ${la.copiesName.name}, a token listed on CoinGecko, but it is a different token with a different address.${strong ? " Copies like this are worth nothing." : ""}`,
         strength: strong ? "strong" : "weak",
       });
     } else if (la.sharesSymbol && !already && !la.copiesName && input.kind !== "nft") {
@@ -298,7 +318,7 @@ export function classify(input: ClassifyInput): ClassifyOutput {
       strength: "weak",
     });
   }
-  if (input.kind === "nft" && !input.nft?.trackedByCoinGecko) flags.push(...collectibleTextFlags(input.name, input.description, flags));
+  if (input.kind === "nft") flags.push(...collectibleTextFlags(input.name, input.nft?.trackedByCoinGecko ? null : input.description, flags, input.symbol));
   if (input.nft && !input.nft.collectionVerified && !input.nft.trackedByCoinGecko) {
     flags.push({
       code: "unverified-nft-collection",
@@ -449,10 +469,11 @@ export function poolImpactSaleUsd(faceUsd: number, amount: number, tokenReserve:
 }
 
 /**
- * Same idea when only the token's total USD liquidity is known (R): treating the pools as one
- * balanced pool, selling a holding with face value F brings about F * R / (R + F).
+ * Same idea when only the token's total USD liquidity is known (R, both sides of every pool). Treated
+ * as one balanced constant-product pool, the seller is paid from the other side, worth about R / 2:
+ * selling a holding with face value F brings about F * (R/2) / (R/2 + F) = F * R / (R + 2F).
  */
 export function reserveSaleUsd(faceUsd: number, reserveUsd: number): number | null {
   if (!(faceUsd > 0) || !(reserveUsd > 0)) return null;
-  return (faceUsd * reserveUsd) / (reserveUsd + faceUsd);
+  return (faceUsd * reserveUsd) / (reserveUsd + 2 * faceUsd);
 }

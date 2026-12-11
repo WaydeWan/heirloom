@@ -179,8 +179,10 @@ describe("sale estimates", () => {
     expect(poolImpactSaleUsd(36.24, 190, 3_618_260)).toBeCloseTo(36.238, 2);
   });
   it("matches the reserve-only approximation", () => {
-    expect(reserveSaleUsd(1000, 1000)).toBeCloseTo(500, 6);
-    expect(reserveSaleUsd(10, 1_000_000)).toBeCloseTo(9.9999, 3);
+    // R counts both sides of the pools; the seller is paid from the other side (about R/2): F*R/(R+2F).
+    expect(reserveSaleUsd(1000, 1000)).toBeCloseTo(1000 / 3, 6);
+    expect(reserveSaleUsd(3041, 9_400)).toBeCloseTo((3041 * 9400) / (9400 + 6082), 6);
+    expect(reserveSaleUsd(10, 1_000_000)).toBeCloseTo(9.9998, 3);
   });
 });
 
@@ -240,5 +242,47 @@ describe("compressed collectibles", () => {
 
   it("does not call an artwork spam just because its description links to the artist", () => {
     expect(classify(cnft("Sunset #12", "A 1/1 study of light. More of my work at https://artist.example.com")).group).toBe("hard");
+  });
+
+  it("reads bait words as words: 'Reclaimed Wood' is not 'claim', a glued 'JupClaim' is", () => {
+    expect(classify(cnft("Reclaimed Wood #1", "Oak, 2026.")).group).toBe("hard");
+    expect(classify(cnft("JupClaim #77", null)).group).toBe("spam");
+    expect(classify(cnft("JupAirdrop Pass", null)).group).toBe("spam");
+  });
+
+  it("does not call a winner's badge that links to its project spam", () => {
+    const out = classify(cnft("Builders Cup 2026", "Congratulations, winner! Your project page: https://example.org/cup"));
+    expect(out.group).toBe("hard");
+  });
+
+  it("checks the symbol too, which wallets show next to the name", () => {
+    expect(classify({ ...cnft("Pass #12", "Access pass."), symbol: "example-claim.xyz" }).group).toBe("spam");
+    expect(classify({ ...cnft("Pass #12", "Access pass."), symbol: "JupReward" }).group).toBe("spam");
+  });
+
+  it("checks a tracked collection's name but not its description (genuine ones describe holder rewards)", () => {
+    const tracked = (name: string, description: string): ClassifyInput => ({
+      ...cnft(name, description),
+      nft: { collectionVerified: true, trackedByCoinGecko: true, compressed: false, floorUsd: 50 },
+      faceValueUsd: 50,
+      hasMarket: true,
+    });
+    expect(classify(tracked("Example Lads #12", "Holders earn rewards: https://example.com")).group).not.toBe("spam");
+    expect(classify(tracked("Claim Example Lads #12", "Art.")).group).toBe("spam");
+  });
+});
+
+describe("stake account reasons", () => {
+  const stake = (over: Partial<ClassifyInput>): ClassifyInput =>
+    base({ kind: "stake", name: "Staked SOL", symbol: "SOL", mint: null, listedOnCoinGecko: true, hasMarket: true, faceValueUsd: 100, ...over });
+
+  it("says an inactive account can be withdrawn without waiting only when nothing stops it", () => {
+    expect(classify(stake({ stakeState: "inactive" })).reasons[0]).toMatch(/without waiting/);
+    const locked = classify(stake({ stakeState: "inactive", stakeLockedUntil: "1 March 2030" })).reasons[0];
+    expect(locked).not.toMatch(/without waiting/);
+    expect(locked).toMatch(/1 March 2030/);
+    const other = classify(stake({ stakeState: "inactive", stakeWalletCanWithdraw: false })).reasons[0];
+    expect(other).not.toMatch(/without waiting/);
+    expect(other).toMatch(/withdraw authority/);
   });
 });

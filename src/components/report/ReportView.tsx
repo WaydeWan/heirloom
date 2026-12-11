@@ -63,7 +63,12 @@ export function ReportView({ address, date }: { address: string; date: string })
           <tbody>
             {sample && <Row k="Sample" v={`${sample.note} The date below is an example, not a real date of death.`} />}
             <Row k="Wallet address" v={<span className="font-mono break-all">{r.address}</span>} />
-            {r.inputName && <Row k="Name" v={r.inputName} />}
+            {r.inputName && (
+              <Row
+                k="Name"
+                v={`${r.inputName}. The wallet was found from this name: it is the wallet that owns the name today. If the name changed hands after the date of death, this may not be the person's wallet.`}
+              />
+            )}
             <Row k="Date of death" v={`${dod} (values at the end of that day, 23:59:59 UTC)`} />
             <Row k="Report generated" v={`${dateTime(r.generatedAt)} with Heirloom`} />
             <Row k="Blockchain" v="Solana mainnet. All figures in US dollars." />
@@ -84,19 +89,28 @@ export function ReportView({ address, date }: { address: string; date: string })
             </tr>
           </thead>
           <tbody className="num">
-            {r.totals.unpricedAtDateCount > 0 && (
+            {!r.rebuild.complete && (
               <tr>
-                <td colSpan={4} className="py-1 text-[11.5px] text-[#555]">
-                  {r.totals.unpricedAtDateCount} item(s) without a price for the date of death are not included in the values on that date.
+                <td colSpan={4} className="py-1 text-[11.5px] font-semibold">
+                  What the wallet held on {dod} could not be rebuilt
+                  {r.rebuild.reason === "too-much-activity" ? " (too much activity after that date)" : " (part of its history could not be read)"}, so no values are given
+                  for that date. Each holding&apos;s price on that date is listed in section 2.
                 </td>
               </tr>
             )}
-            <SumRow label="Has real value" t={r.totals.byGroup.value} />
-            <SumRow label="Hard to sell (today: realistic sale value)" t={r.totals.byGroup.hard} />
+            {r.rebuild.complete && r.totals.unpricedAtDateCount > 0 && (
+              <tr>
+                <td colSpan={4} className="py-1 text-[11.5px] text-[#555]">
+                  {r.totals.unpricedAtDateCount} item(s) are not included in the values on that date: no price for that day, or not known to be held then.
+                </td>
+              </tr>
+            )}
+            <SumRow label="Has real value" t={r.totals.byGroup.value} atDateKnown={r.rebuild.complete} />
+            <SumRow label="Hard to sell (today: realistic sale value)" t={r.totals.byGroup.hard} atDateKnown={r.rebuild.complete} />
             <tr className="border-t border-black font-semibold">
               <td className="py-1">Total (excluding spam)</td>
               <td className="py-1 text-right">{r.totals.byGroup.value.count + r.totals.byGroup.hard.count}</td>
-              <td className="py-1 text-right">{usd(r.totals.valueAtDate)}</td>
+              <td className="py-1 text-right">{r.rebuild.complete ? usd(r.totals.valueAtDate) : "not known"}</td>
               <td className="py-1 text-right">{usd(r.totals.valueNow)}</td>
             </tr>
             <tr className="text-[#555]">
@@ -115,7 +129,14 @@ export function ReportView({ address, date }: { address: string; date: string })
         )}
         {(r.ownerActivityAfterDate?.signedByOwner ?? 0) > 0 && (
           <p className="mt-2 font-semibold">
-            Warning: {r.ownerActivityAfterDate!.signedByOwner} transaction(s) were signed with this wallet&apos;s key after the date of death.
+            Warning: {r.ownerActivityAfterDate!.incomplete ? "at least " : ""}
+            {r.ownerActivityAfterDate!.signedByOwner} transaction(s) were signed with this wallet&apos;s key after the date of death.
+          </p>
+        )}
+        {(r.ownerActivityAfterDate?.signedByOwner ?? 0) === 0 && r.ownerActivityAfterDate?.incomplete && !r.programControlled && (
+          <p className="mt-2">
+            Use of the wallet&apos;s key after the date of death could only be partly checked: none of the most recent transactions were signed with it, but
+            there were too many to check them all.
           </p>
         )}
       </section>
@@ -197,7 +218,7 @@ export function ReportView({ address, date }: { address: string; date: string })
           <li>
             {r.rebuild.complete
               ? `Quantities on ${dod} were rebuilt by reversing every balance change in the wallet's transactions after the end of that day.`
-              : `Quantities on ${dod} could not be fully rebuilt (too much activity or missing history); today's quantities are used where noted.`}{" "}
+              : `Quantities on ${dod} could not be rebuilt (too much activity or missing history), so no values are given for that date; prices on that date are listed.`}{" "}
             Staked SOL includes staking rewards earned after the date.
           </li>
           <li>
@@ -256,12 +277,12 @@ function Row({ k, v }: { k: string; v: React.ReactNode }) {
   );
 }
 
-function SumRow({ label, t }: { label: string; t: { now: number; atDate: number; count: number } }) {
+function SumRow({ label, t, atDateKnown }: { label: string; t: { now: number; atDate: number; count: number }; atDateKnown: boolean }) {
   return (
     <tr className="border-b border-[#ddd]">
       <td className="py-1">{label}</td>
       <td className="py-1 text-right">{t.count}</td>
-      <td className="py-1 text-right">{usd(t.atDate)}</td>
+      <td className="py-1 text-right">{atDateKnown ? usd(t.atDate) : "—"}</td>
       <td className="py-1 text-right">{usd(t.now)}</td>
     </tr>
   );

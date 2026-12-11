@@ -3,6 +3,7 @@ import { getParsedTransaction, getSignaturesSince, type ParsedTransaction, type 
 import { limiter } from "./http";
 import type { Change } from "../types";
 import type { WalletTransfer } from "./coingecko";
+import { noteStakeAccounts } from "./stakeOps";
 
 // Rebuild what changed in a wallet after the date of death.
 // A wallet whose owner has died is normally dormant, so this is usually a handful of transactions:
@@ -27,8 +28,10 @@ export interface HistoryInput {
   txBudget: number;
   /** Stop starting new requests after this time (ms since epoch). */
   deadline: number;
-  /** The slot the current balances were read at: later transactions are not part of them. */
+  /** The slot the current balances were read at (the earliest of the reads): later transactions are not part of them. */
   snapshotSlot: number;
+  /** The latest of the balance reads. A transaction between the two may be in some balances and not others. */
+  maxSnapshotSlot?: number;
   /** True when some token accounts were left out of `tokenAccounts` (too many to read). */
   accountsTruncated?: boolean;
   /** CoinGecko wallet transfers for a time window, when the plan allows it. */
@@ -43,6 +46,14 @@ export interface HistoryResult {
   decimalsByMint: Map<string, number>;
   /** Transactions after the cutoff that the wallet's key signed (a lower bound when incomplete). */
   signedByOwner: Array<{ at: string; signature: string }>;
+  /** True when only the most recent transactions were checked for use of the wallet's key. */
+  signedCheckPartial: boolean;
+  /**
+   * Stake accounts that the wallet's transactions after the date touched (withdraw, split, merge, ...),
+   * with their balance just before the first of those transactions. Used to value stake accounts that
+   * were closed after the date (they no longer show up among today's stake accounts).
+   */
+  stakeTouched: Array<{ account: string; lamportsBefore: number; createdAfter: boolean; ownerAuthority: boolean }>;
   /** Number of transactions after the cutoff that were found. */
   totalTransactions: number;
   complete: boolean;
@@ -52,19 +63,22 @@ export interface HistoryResult {
 }
 
 export interface StakeHistory {
-  /** The stake account did not exist yet at the end of the date. */
+  /** The stake account did not exist yet at the end of the date (its first transaction came later). */
   createdAfter: boolean;
   /** Net lamport change from transactions after the date (withdrawals, splits, merges). Rewards are not transactions. */
   deltaLamports: number;
   complete: boolean;
 }
 
+/** Most stake accounts whose history is read; above this the stake rebuild is incomplete. */
+export const MAX_STAKE_ACCOUNTS = 20;
+
 /** What happened to each stake account after the date: was it created later, and what moved in or out. */
 export async function rebuildStakeAccounts(accounts: string[], cutoffUnix: number, snapshotSlot: number, deadline: number): Promise<Map<string, StakeHistory>> {
   const out = new Map<string, StakeHistory>();
   const lim = limiter(3);
   await Promise.all(
-    accounts.slice(0, 20).map((acct) =>
+    accounts.slice(0, MAX_STAKE_ACCOUNTS).map((acct) =>
       lim(async () => {
         if (Date.now() > deadline) return out.set(acct, { createdAfter: false, deltaLamports: 0, complete: false });
         try {
@@ -85,7 +99,14 @@ export async function rebuildStakeAccounts(accounts: string[], cutoffUnix: numbe
             const i = tx.transaction.message.accountKeys.findIndex((k) => k.pubkey === acct);
             if (i >= 0) delta += (tx.meta.postBalances[i] ?? 0) - (tx.meta.preBalances[i] ?? 0);
           }
-          out.set(acct, { createdAfter: list.complete && !list.reachedOlder, deltaLamports: delta, complete });
+          // "Created after the date" needs evidence: transactions after the date and none before. An account
+          // with no transactions at all means the provider's history is missing, not that it is new.
+          const noHistory = list.complete && !list.reachedOlder && list.items.length === 0;
+          out.set(acct, {
+            createdAfter: list.complete && !list.reachedOlder && list.items.length > 0,
+            deltaLamports: delta,
+            complete: complete && !noHistory,
+          });
         } catch {
           out.set(acct, { createdAfter: false, deltaLamports: 0, complete: false });
         }
@@ -97,6 +118,7 @@ export async function rebuildStakeAccounts(accounts: string[], cutoffUnix: numbe
 
 export async function rebuildSince(input: HistoryInput): Promise<HistoryResult> {
   const { owner, cutoffUnix, deadline, snapshotSlot } = input;
+  const maxSlot = Math.max(snapshotSlot, input.maxSnapshotSlot ?? snapshotSlot);
   let complete = true;
   let incompleteReason: HistoryResult["incompleteReason"] = null;
   const fail = (why: NonNullable<HistoryResult["incompleteReason"]>) => {
@@ -157,7 +179,11 @@ export async function rebuildSince(input: HistoryInput): Promise<HistoryResult> 
         keys.add(k);
         // Only transfers after the end of the date of death, and not newer than the balances, count.
         if (Date.parse(t.block_timestamp) / 1000 <= cutoffUnix) continue;
-        if (t.block_number !== undefined && t.block_number > snapshotSlot) continue;
+        if (t.block_number !== undefined && t.block_number > snapshotSlot) {
+          // Between the balance reads: some balances may include it and others not.
+          if (t.block_number <= maxSlot) fail("lookup-failed");
+          continue;
+        }
         out.push(t);
       }
     }
@@ -167,6 +193,8 @@ export async function rebuildSince(input: HistoryInput): Promise<HistoryResult> 
   const ownerList = await listFor(owner);
   let transfers = await transfersTask;
   const method: HistoryResult["method"] = transfers ? "rpc+coingecko-transfers" : "rpc";
+  // CoinGecko's transfers failed, so the token accounts' own lists are needed, and not all were passed in.
+  if (!transfers && input.accountsTruncated) fail("too-much-activity");
   const accountLists = transfers ? [] : await Promise.all(input.tokenAccounts.map(listFor));
 
   const sigs = new Map<string, number | null>();
@@ -174,7 +202,10 @@ export async function rebuildSince(input: HistoryInput): Promise<HistoryResult> 
     if (!l.complete) fail(timeLeft() ? "too-much-activity" : "time-limit");
     // Failed transactions are kept: they can still charge the wallet a fee. Transactions newer
     // than the balance snapshot are skipped: the balances read do not include them yet.
-    for (const s of l.items) if (s.slot <= snapshotSlot) sigs.set(s.signature, s.blockTime);
+    for (const s of l.items) {
+      if (s.slot <= snapshotSlot) sigs.set(s.signature, s.blockTime);
+      else if (s.slot <= maxSlot) fail("lookup-failed"); // between the balance reads
+    }
   }
   const transferTxs = new Set((transfers ?? []).filter((t) => t.token_address !== SYSTEM_PROGRAM).map((t) => t.tx_hash));
   const totalTransactions = new Set([...sigs.keys(), ...transferTxs]).size;
@@ -182,9 +213,12 @@ export async function rebuildSince(input: HistoryInput): Promise<HistoryResult> 
   // 2. Too much activity to rebuild exactly: download only the wallet's own recent transactions,
   //    to check whether its key signed anything, and report the rebuild as incomplete.
   let chosen: string[];
+  let signedCheckPartial = false;
   if (sigs.size > input.txBudget || !complete) {
     if (sigs.size > input.txBudget) fail("too-much-activity");
-    chosen = ownerList.items.slice(0, Math.min(40, input.txBudget)).map((s) => s.signature);
+    const recent = ownerList.items.filter((s) => s.slot <= snapshotSlot);
+    chosen = recent.slice(0, Math.min(40, input.txBudget)).map((s) => s.signature);
+    signedCheckPartial = recent.length > chosen.length || !ownerList.complete;
   } else {
     chosen = [...sigs.keys()];
   }
@@ -214,6 +248,7 @@ export async function rebuildSince(input: HistoryInput): Promise<HistoryResult> 
   const tokenChanges = new Map<string, Array<{ at: string; signature: string; deltaRaw: bigint }>>();
   const decimalsByMint = new Map<string, number>();
   const signedByOwner: Array<{ at: string; signature: string }> = [];
+  const stakeTouched = new Map<string, { order: number; lamportsBefore: number; createdAfter: boolean; ownerAuthority: boolean }>();
   const zero = BigInt(0);
   const addToken = (mint: string, at: string, signature: string, d: bigint) => {
     if (d === zero) return;
@@ -233,6 +268,7 @@ export async function rebuildSince(input: HistoryInput): Promise<HistoryResult> 
     seen.add(sig);
     const at = tx.blockTime ? new Date(tx.blockTime * 1000).toISOString() : "";
     const keys = tx.transaction.message.accountKeys;
+    noteStakeAccounts(tx, owner, stakeTouched);
     const ownerIdx = keys.findIndex((k) => k.pubkey === owner);
     if (ownerIdx >= 0) {
       const d = (tx.meta.postBalances[ownerIdx] ?? 0) - (tx.meta.preBalances[ownerIdx] ?? 0);
@@ -286,6 +322,8 @@ export async function rebuildSince(input: HistoryInput): Promise<HistoryResult> 
     tokenChanges,
     decimalsByMint,
     signedByOwner: signedByOwner.sort((a, b) => a.at.localeCompare(b.at)),
+    signedCheckPartial,
+    stakeTouched: [...stakeTouched].map(([account, v]) => ({ account, lamportsBefore: v.lamportsBefore, createdAfter: v.createdAfter, ownerAuthority: v.ownerAuthority })),
     totalTransactions,
     complete,
     incompleteReason,

@@ -19,10 +19,10 @@ export default function About() {
 
       <h2 className="mt-8 font-serif text-2xl font-semibold">2. What it held on the date of death</h2>
       <p className="mt-2">
-        A wallet can change after its owner dies: people send tokens to it, and spam arrives. Heirloom downloads every transaction after the end of the date
-        of death and reverses each balance change, so the quantities on that date are rebuilt rather than guessed. Items that arrived later are marked, and
-        any transaction signed with the wallet&apos;s own key after that date is flagged as a warning. Staked SOL is shown at today&apos;s balance, which
-        includes rewards earned since.
+        A wallet can change after its owner dies: people send tokens to it, and spam arrives. Heirloom downloads the transactions after the end of the date
+        of death (up to 400 in one lookup) and reverses each balance change, so the quantities on that date are rebuilt rather than guessed. Items that
+        arrived later are marked, and any transaction signed with the wallet&apos;s own key after that date is flagged as a warning. When there is too much
+        activity to rebuild, Heirloom says so and gives no total for that date rather than guess. Staked SOL on the date includes rewards earned since.
       </p>
 
       <h2 className="mt-8 font-serif text-2xl font-semibold">3. Prices, from CoinGecko</h2>
@@ -31,8 +31,12 @@ export default function About() {
           Coins listed on CoinGecko: the CoinGecko price history, taking the last hourly price at or before midnight UTC at the end of the date. It is
           checked against the token&apos;s on-chain closing price that day; if they differ by more than 5%, the on-chain price is used and both are shown.
         </li>
-        <li>Other Solana tokens: GeckoTerminal&apos;s daily closing price from the token&apos;s most liquid trading pool.</li>
-        <li>Collectibles: the CoinGecko floor price of the collection, when CoinGecko tracks it.</li>
+        <li>Other Solana tokens: the token&apos;s on-chain daily closing price from CoinGecko&apos;s on-chain data (GeckoTerminal), or its main pool&apos;s.</li>
+        <li>
+          Collectibles: the CoinGecko floor price of the collection, when CoinGecko tracks it. CoinGecko does not list Solana collection addresses, so the
+          collection is matched by its name; compressed collectibles never get a floor price this way, since copies named after a real collection cost
+          almost nothing to make.
+        </li>
         <li>Today&apos;s prices come from the same sources. Every price in the report shows where it came from and when.</li>
       </ul>
 
@@ -43,21 +47,22 @@ export default function About() {
         </li>
         <li>
           <strong>Hard to sell:</strong> tokens with a price but few buyers. Heirloom estimates what selling the whole holding at once would bring, using the
-          balances of the token&apos;s trading pools from CoinGecko&apos;s on-chain data. Also tokens with no market at all, and collectibles.
+          token&apos;s total trading liquidity from CoinGecko&apos;s on-chain data (treated as one pool, so a seller is paid from the half on the other side).
+          Also tokens with no market at all, and collectibles.
         </li>
         <li>
           <strong>Spam or scam:</strong> tokens and collectibles with web links or bait words in their names, copies of well-known tokens, tokens CoinGecko
           flags as honeypots, and unrequested copies of real tokens. For compressed collectibles the description is read too, for bait with a web
-          address and for invisible characters or look-alike letters hidden in the words. A token that is merely worthless, with no sign of bait, goes to
-          &quot;hard to sell&quot; instead. Each item lists the reasons.
+          address and for invisible characters or look-alike letters hidden in the words, and collectibles from the same batch as bait join it. A token that
+          is merely worthless, with no sign of bait, goes to &quot;hard to sell&quot; instead. Each item lists the reasons.
         </li>
       </ul>
 
       <h2 className="mt-8 font-serif text-2xl font-semibold">5. Optional clean-up</h2>
       <p className="mt-2">
-        Someone who already controls the wallet can connect it and sign transactions that close empty accounts (getting the deposit back) and burn spam.
-        Heirloom builds and simulates each transaction first and shows the result; the signature always happens in the person&apos;s own wallet app. This
-        is a practice feature on Solana devnet in this version.
+        Heirloom builds the transactions that would close a wallet&apos;s empty accounts (getting the deposits back) and burn its spam tokens, and runs
+        them through Solana&apos;s simulator for any mainnet wallet, so a family can see the result first; nothing is signed or sent. Connecting a wallet
+        and signing those transactions, always in the person&apos;s own wallet app, is a practice feature on Solana devnet in this version.
       </p>
 
       <h2 id="accuracy" className="mt-8 font-serif text-2xl font-semibold">How accurate is it?</h2>
@@ -68,8 +73,9 @@ export default function About() {
           of the time.
         </li>
         <li>
-          <strong>False alarms.</strong> Of the 3,842 tokens Jupiter has verified as genuine, Heirloom calls one &quot;spam or scam&quot;. Every spam label
-          shows the reasons behind it.
+          <strong>False alarms.</strong> Of the 3,842 tokens Jupiter has verified as genuine, Heirloom calls one &quot;spam or scam&quot; when they were
+          already in the wallet on the date of death, and six in a worst case where every one arrived after it. Collectibles were not part of this test. Every
+          spam label shows the reasons behind it.
         </li>
       </ul>
       <p className="mt-2 text-sm text-muted">
@@ -83,8 +89,9 @@ export default function About() {
       <h2 id="privacy" className="mt-8 font-serif text-2xl font-semibold">Privacy</h2>
       <p className="mt-2">
         Heirloom has no accounts and no database. A lookup sends the wallet address and date to Heirloom&apos;s server, which reads public blockchain data
-        and market data and returns the result. The server keeps the result in memory for about ten minutes so that the printable report loads quickly
-        (it is dropped after that, or when the server restarts), and your browser keeps it in this tab until you close it.
+        and market data and returns the result. The server reuses the result for up to ten minutes so that the printable report loads quickly; it is kept
+        only in the server&apos;s memory, never written to disk, and gone when that server instance stops. Your browser keeps it in this tab until you
+        close it.
       </p>
 
       <h2 className="mt-8 font-serif text-2xl font-semibold">Limits</h2>

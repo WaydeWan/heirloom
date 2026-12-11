@@ -110,32 +110,43 @@ interface SimResponse {
   error?: string;
 }
 
-/** Spam token accounts from the most recent scan of this wallet in this browser tab, if any. */
-function spamAccountsFromCache(address: string): string[] {
+/**
+ * Token accounts of the spam that can be burned (tokens and ordinary collectibles; compressed ones
+ * cannot be burned this way), from the most recent lookup of this wallet in this browser tab. Null
+ * when the wallet was not looked up in this tab, so spam was not identified.
+ */
+function spamAccountsFromCache(address: string): string[] | null {
   let latest: ScanResult | null = null;
   try {
     for (let i = 0; i < sessionStorage.length; i++) {
       const k = sessionStorage.key(i) ?? "";
-      if (!k.startsWith(`heirloom:scan:${address}|`)) continue;
+      if (!k.startsWith("heirloom:scan:")) continue;
+      // Matched by the wallet itself, so a lookup by .sol name counts too.
       const r = JSON.parse(sessionStorage.getItem(k) ?? "null") as ScanResult | null;
-      if (r && (!latest || r.generatedAt > latest.generatedAt)) latest = r;
+      if (r && r.address === address && (!latest || r.generatedAt > latest.generatedAt)) latest = r;
     }
   } catch {
     /* ignore */
   }
-  return latest ? latest.holdings.filter((h) => h.group === "spam" && h.kind === "token").flatMap((h) => h.accounts) : [];
+  if (!latest) return null;
+  return latest.holdings
+    .filter((h) => h.group === "spam" && (h.kind === "token" || (h.kind === "nft" && h.program !== "compressed")))
+    .flatMap((h) => h.accounts);
 }
 
 function MainnetPreview({ address }: { address: string }) {
   const [state, setState] = useState<"idle" | "running" | "done">("idle");
   const [res, setRes] = useState<SimResponse | null>(null);
+  const [spamChecked, setSpamChecked] = useState(true);
   const run = useCallback(async () => {
     setState("running");
+    const burn = spamAccountsFromCache(address);
+    setSpamChecked(burn !== null);
     try {
       const r = await fetch("/api/simulate-cleanup", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ address, burn: spamAccountsFromCache(address) }),
+        body: JSON.stringify({ address, burn: burn ?? [] }),
       });
       setRes((await r.json()) as SimResponse);
     } catch {
@@ -161,7 +172,18 @@ function MainnetPreview({ address }: { address: string }) {
       {state === "done" && res && (
         <div className="mt-4 space-y-2 text-[15px] leading-relaxed">
           {res.error && <p className="text-spam">{res.error}</p>}
-          {!res.error && (res.items ?? 0) === 0 && <p>Nothing to clean up: this wallet has no empty token accounts or spam tokens Heirloom would remove.</p>}
+          {!res.error && (res.items ?? 0) === 0 && (
+            <p>
+              {spamChecked
+                ? "Nothing to clean up: this wallet has no empty token accounts, and no spam tokens Heirloom would burn."
+                : "No empty token accounts to close."}
+            </p>
+          )}
+          {!res.error && !spamChecked && (
+            <p className="text-muted">
+              Spam was not included: Heirloom identifies spam during a lookup. Look this wallet up first (in this tab), then come back to include its spam tokens.
+            </p>
+          )}
           {!res.error && (res.items ?? 0) > 0 && (
             <>
               <p>

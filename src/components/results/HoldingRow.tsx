@@ -93,6 +93,19 @@ export function HoldingRow({ h, epochEndsInHours, dodLabel }: { h: Holding; epoc
             )}
           </Detail>
         </dl>
+        {(h.priceNow.source !== "none" || h.priceAtDate.source !== "none") && (
+          <p className="text-xs text-muted">
+            Prices: data provided by{" "}
+            <a className="underline underline-offset-2" href="https://www.coingecko.com" target="_blank" rel="noreferrer">
+              CoinGecko
+            </a>
+            ; on-chain data provided by{" "}
+            <a className="underline underline-offset-2" href="https://www.geckoterminal.com" target="_blank" rel="noreferrer">
+              GeckoTerminal
+            </a>
+            .
+          </p>
+        )}
         {h.changes.length > 0 && (
           <div className="text-sm">
             <div className="font-medium text-ink">Changes after {dodLabel}</div>
@@ -139,7 +152,7 @@ export function kindLabel(h: Holding): string {
     case "sol":
       return "SOL in the wallet";
     case "stake":
-      return h.stake ? stakeShort(h.stake.state) : "Stake account";
+      return h.stake ? stakeShort(h.stake.state) : h.quantity === 0 ? "Stake account · closed since" : "Stake account";
     case "lst":
       return "Liquid staking token";
     case "nft":
@@ -151,7 +164,7 @@ export function kindLabel(h: Holding): string {
 }
 
 function stakeShort(s: string): string {
-  return s === "active" ? "Stake account · earning rewards" : s === "deactivating" ? "Stake account · unstaking" : s === "activating" ? "Stake account · starting" : "Stake account · not staked";
+  return s === "active" ? "Stake account · earning rewards" : s === "deactivating" ? "Stake account · unstaking" : s === "activating" ? "Stake account · starting" : "Stake account · no longer staked";
 }
 
 function TokenIcon({ h }: { h: Holding }) {

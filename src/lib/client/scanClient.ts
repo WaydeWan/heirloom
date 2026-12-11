@@ -18,7 +18,8 @@ export function loadCached(address: string, date: string): ScanResult | null {
 }
 
 export function saveCached(address: string, date: string, r: ScanResult) {
-  if (r.pricesIncomplete) return;
+  // Keep only results a retry would not improve.
+  if (r.pricesIncomplete || r.rebuild.reason === "lookup-failed" || r.rebuild.reason === "time-limit") return;
   try {
     sessionStorage.setItem(KEY(address, date), JSON.stringify(r));
   } catch {

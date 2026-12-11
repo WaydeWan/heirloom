@@ -9,8 +9,9 @@ import { qty, qtyShort, shortAddr, usd } from "@/lib/format";
 import { looksSecret } from "@/lib/secrets";
 import type { Holding, ScanResult } from "@/lib/types";
 import { displayName } from "@/components/results/HoldingRow";
+import { SAMPLES } from "@/lib/samples";
 
-// "A letter for your family": a living owner prints a one-page map of their own Solana wallet.
+// "A letter for your family": a living owner prints a short map of their own Solana wallet.
 // Only the public address is typed in; the private parts (where the recovery phrase is kept,
 // who to call) are written by hand on the printout and never touch a computer.
 
@@ -22,9 +23,11 @@ function yesterdayIso(): string {
 }
 
 export function LetterView({ initialAddress }: { initialAddress: string }) {
-  const [address, setAddress] = useState(initialAddress);
-  const [submitted, setSubmitted] = useState(initialAddress && (ADDRESS_RE.test(initialAddress) || NAME_RE.test(initialAddress)) ? initialAddress : "");
-  const [warning, setWarning] = useState(false);
+  // A link could carry a pasted phrase: never put it on screen.
+  const initial = initialAddress && !looksSecret(initialAddress) ? initialAddress : "";
+  const [address, setAddress] = useState(initial);
+  const [submitted, setSubmitted] = useState(initial && (ADDRESS_RE.test(initial) || NAME_RE.test(initial)) ? initial : "");
+  const [warning, setWarning] = useState(Boolean(initialAddress) && !initial);
   const [error, setError] = useState<string | null>(null);
 
   function onChange(v: string) {
@@ -44,7 +47,7 @@ export function LetterView({ initialAddress }: { initialAddress: string }) {
       <p className="text-sm font-medium tracking-wider text-accent uppercase">For you, while you are here</p>
       <h1 className="mt-2 font-serif text-4xl font-semibold tracking-tight">Leave your family a map</h1>
       <p className="mt-4 text-lg leading-relaxed text-muted">
-        Most families find out about a crypto wallet only after a death, with no idea what is in it or what to do. Print a one-page letter that lists what
+        Most families find out about a crypto wallet only after a death, with no idea what is in it or what to do. Print a short letter that lists what
         your Solana wallet holds, what is easy to miss, and what your family should do. No vault to set up, nothing locked away, and no keys involved.
       </p>
       <p className="mt-3 text-sm leading-relaxed text-muted">
@@ -113,16 +116,43 @@ function Letter({ address, onReset }: { address: string; onReset: () => void }) 
   if (!r) return <div className="mx-auto max-w-3xl px-5 py-16 text-lg text-muted">{status}</div>;
 
   const kept = r.holdings.filter((h) => h.group !== "spam" && h.quantity > 0);
-  const main = kept.filter((h) => (h.valueNow ?? 0) >= 1 || h.kind === "stake" || h.kind === "sol" || h.kind === "nft").slice(0, 14);
+  const isSolName = (h: Holding) => h.kind === "nft" && h.symbol.trim().toLowerCase() === ".sns";
+  // Worth listing: anything with a value, SOL and stake accounts, collectibles with a market, and tokens whose
+  // value is unknown (often deposit receipts from apps). Collectibles with no market are counted, not listed.
+  // Stake accounts share one row (below); everything else worth listing gets its own.
+  const listed = kept.filter(
+    (h) =>
+      h.kind !== "stake" &&
+      (h.kind === "sol" ||
+      (h.valueNow ?? 0) >= 1 ||
+      (h.kind === "nft" && (h.priceNow.usd !== null || isSolName(h))) ||
+      ((h.kind === "token" || h.kind === "lst") && h.valueNow === null)),
+  );
+  const MAX_ROWS = 10;
+  const main = listed.slice(0, MAX_ROWS);
+  const more = listed.length - main.length;
+  const junkCollectibles = kept.filter((h) => h.kind === "nft" && h.priceNow.usd === null && !isSolName(h)).length;
+  const smallTokens = kept.filter((h) => !listed.includes(h) && h.kind !== "nft" && h.kind !== "stake").length;
+  const unknownValue = listed.filter((h) => h.valueNow === null && !isSolName(h)).length;
   const stakes = kept.filter((h) => h.kind === "stake");
+  const stakeValue = stakes.reduce((s, h) => s + (h.valueNow ?? 0), 0);
   const lsts = kept.filter((h) => h.kind === "lst");
   const spam = r.holdings.filter((h) => h.group === "spam");
+  const spamCollectibles = spam.filter((h) => h.kind === "nft").length;
   const closable = r.emptyAccounts.filter((e) => e.closable);
   const today = longDate(new Date().toISOString().slice(0, 10));
   const site = typeof window !== "undefined" ? window.location.origin : "";
+  const sample = SAMPLES.find((x) => x.address === r.address);
+
+  // Stake accounts, described by what can actually be done with them.
+  const staked = stakes.filter((h) => h.stake?.state === "active" || h.stake?.state === "activating");
+  const unstaking = stakes.filter((h) => h.stake?.state === "deactivating");
+  const notStaked = stakes.filter((h) => h.stake?.state === "inactive" || h.stake?.state === "not-delegated");
+  const restricted = stakes.filter((h) => h.stake && (h.stake.lockedUntil || !h.stake.walletCanWithdraw));
+  const sol = (list: Holding[]) => qtyShort(list.reduce((s, h) => s + h.quantity, 0));
 
   return (
-    <div className="mx-auto max-w-[900px] bg-white px-8 py-8 text-[14px] leading-relaxed text-black print:max-w-none print:px-0 print:py-0">
+    <div className="mx-auto max-w-[900px] bg-white px-8 py-8 text-[14px] leading-relaxed text-black print:max-w-none print:px-0 print:py-0 print:text-[12px] print:leading-snug">
       <div className="no-print mb-6 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-paper px-4 py-3 text-sm">
         <span>Print this page, fill in the blanks by hand, and keep it with your important papers.</span>
         <span className="flex gap-3">
@@ -135,9 +165,22 @@ function Letter({ address, onReset }: { address: string; onReset: () => void }) 
         </span>
       </div>
 
+      {(sample || r.programControlled) && (
+        <p className="mb-4 rounded-md border border-black px-3 py-2 text-[13px] print:mb-2 print:py-1 print:text-[11px]">
+          {sample ? (
+            <>
+              <strong>Example only.</strong> {sample.note}{" "}
+            </>
+          ) : null}
+          {r.programControlled
+            ? "This address is controlled by a program (for example a DAO's governance), not by a personal key, so there is no recovery phrase for it. A family letter is meant for a personal wallet."
+            : ""}
+        </p>
+      )}
+
       <header className="border-b-2 border-black pb-3">
         <div className="text-xs tracking-wider uppercase">For my family</div>
-        <h1 className="mt-1 font-serif text-3xl font-semibold">If something happens to me: my Solana wallet</h1>
+        <h1 className="mt-1 font-serif text-3xl font-semibold print:text-2xl">If something happens to me: my Solana wallet</h1>
         <p className="mt-2">
           Prepared on {today} with Heirloom. This letter is a map, not a key: it cannot be used to move anything. It is not a will either: it does not decide who
           inherits. The wallet&apos;s public address is:
@@ -145,13 +188,15 @@ function Letter({ address, onReset }: { address: string; onReset: () => void }) 
         <p className="mt-1 font-mono text-[13px] break-all">{r.address}</p>
       </header>
 
-      <section className="mt-5">
-        <h2 className="font-serif text-xl font-semibold">What it holds today</h2>
+      <section className="mt-5 print:mt-2">
+        <h2 className="font-serif text-xl font-semibold print:text-lg">What it holds today</h2>
         <p className="mt-1">
-          About <strong>{usd(r.totals.valueNow, { cents: false })}</strong> in total at today&apos;s prices (not counting junk tokens). Prices change, so use
-          Heirloom again when the time comes.
+          About <strong>{usd(r.totals.valueNow, { cents: false })}</strong> in total at today&apos;s prices (not counting junk).
+          {r.pricesIncomplete ? " Some prices could not be loaded when this was printed, so the real total is higher." : ""}
+          {unknownValue > 0 ? ` ${unknownValue} item${unknownValue === 1 ? " has" : "s have"} no known value and ${unknownValue === 1 ? "is" : "are"} not in that total.` : ""}{" "}
+          Prices change, so use Heirloom again when the time comes.
         </p>
-        <table className="mt-2 w-full border-collapse text-[13px]">
+        <table className="mt-2 w-full border-collapse text-[13px] print:text-[12px]">
           <thead>
             <tr className="border-b border-black text-left">
               <th className="py-1">What</th>
@@ -160,9 +205,16 @@ function Letter({ address, onReset }: { address: string; onReset: () => void }) 
             </tr>
           </thead>
           <tbody className="num">
+            {stakes.length > 0 && (
+              <tr className="border-b border-[#ddd]">
+                <td className="py-1 print:py-0.5">Staked SOL ({stakes.length === 1 ? "1 stake account" : `${stakes.length} stake accounts`})</td>
+                <td className="py-1 text-right print:py-0.5">{qty(stakes.reduce((s, h) => s + h.quantity, 0))}</td>
+                <td className="py-1 text-right print:py-0.5">{usd(stakeValue)}</td>
+              </tr>
+            )}
             {main.map((h: Holding) => (
               <tr key={h.key} className="border-b border-[#ddd]">
-                <td className="py-1">
+                <td className="py-1 print:py-0.5">
                   {h.kind === "nft"
                     ? h.symbol.trim().toLowerCase() === ".sns"
                       ? `Solana name: ${displayName(h)}`
@@ -171,21 +223,38 @@ function Letter({ address, onReset }: { address: string; onReset: () => void }) 
                       ? displayName(h)
                       : `${h.name} (${h.symbol})`}
                 </td>
-                <td className="py-1 text-right">{qty(h.quantity)}</td>
-                <td className="py-1 text-right">{h.group === "hard" && h.sale?.usd != null ? usd(h.sale.usd) : usd(h.valueNow)}</td>
+                <td className="py-1 text-right print:py-0.5">{qty(h.quantity)}</td>
+                <td className="py-1 text-right print:py-0.5">
+                  {h.valueNow === null ? (isSolName(h) ? "—" : "value unknown") : h.group === "hard" && h.sale?.usd != null ? usd(h.sale.usd) : usd(h.valueNow)}
+                </td>
               </tr>
             ))}
           </tbody>
         </table>
+        {(more > 0 || junkCollectibles > 0 || smallTokens > 0) && (
+          <p className="mt-1 text-[12.5px]">
+            {[
+              more > 0 ? `${more} more item${more === 1 ? "" : "s"} with a value` : "",
+              smallTokens > 0 ? `${smallTokens} token${smallTokens === 1 ? "" : "s"} worth under $1` : "",
+              junkCollectibles > 0 ? `${junkCollectibles} collectible${junkCollectibles === 1 ? "" : "s"} with no market (most likely sent unasked)` : "",
+            ]
+              .filter(Boolean)
+              .join(", ")}{" "}
+            {more + junkCollectibles + smallTokens === 1 ? "is" : "are"} not listed here; Heirloom shows everything.
+          </p>
+        )}
       </section>
 
-      <section className="mt-5">
-        <h2 className="font-serif text-xl font-semibold">Easy to miss</h2>
-        <ul className="mt-1 list-disc space-y-1 pl-5">
+      <section className="mt-5 print:mt-3">
+        <h2 className="font-serif text-xl font-semibold print:text-lg">Easy to miss</h2>
+        <ul className="mt-1 list-disc space-y-1 pl-5 print:space-y-0.5">
           {stakes.length > 0 && (
             <li>
-              {qtyShort(stakes.reduce((s, h) => s + h.quantity, 0))} SOL is <strong>staked</strong> in {stakes.length} stake account
-              {stakes.length === 1 ? "" : "s"}. Some wallet apps show it separately. It has to be unstaked, which takes about two days, before it can be moved.
+              {sol(stakes)} SOL is in {stakes.length} stake account{stakes.length === 1 ? "" : "s"}, which some wallet apps show separately.
+              {staked.length > 0 ? ` ${sol(staked)} SOL is staked: it has to be unstaked (usually two to three days) before it can be moved.` : ""}
+              {unstaking.length > 0 ? ` ${sol(unstaking)} SOL is being unstaked and can be withdrawn when that finishes.` : ""}
+              {notStaked.length > 0 ? ` ${sol(notStaked)} SOL is no longer staked and can be withdrawn to the wallet.` : ""}
+              {restricted.length > 0 ? ` For ${restricted.length} account${restricted.length === 1 ? "" : "s"} a lockup or a different withdraw authority applies: see Heirloom for details.` : ""}
             </li>
           )}
           {lsts.length > 0 && <li>{lsts.map((h) => h.symbol).join(", ")}: staked SOL in token form. It can be swapped back to SOL directly.</li>}
@@ -197,17 +266,22 @@ function Letter({ address, onReset }: { address: string; onReset: () => void }) 
           )}
           {spam.length > 0 && (
             <li>
-              {spam.length} junk token{spam.length === 1 ? "" : "s"} arrived uninvited. Ignore {spam.length === 1 ? "it" : "them"}: never visit websites they mention or
-              &quot;claim&quot; anything.
+              {spam.length} item{spam.length === 1 ? " looks" : "s look"} like junk or scams
+              {spamCollectibles > 0 && spamCollectibles < spam.length
+                ? ` (${spam.length - spamCollectibles} token${spam.length - spamCollectibles === 1 ? "" : "s"}, ${spamCollectibles} collectible${spamCollectibles === 1 ? "" : "s"})`
+                : spamCollectibles === spam.length
+                  ? ` (all collectibles)`
+                  : ""}
+              . Ignore {spam.length === 1 ? "it" : "them"}: never visit websites they mention or &quot;claim&quot; anything.
             </li>
           )}
           <li>Coins on exchanges (Coinbase, Kraken and others) are not in this wallet. List them below.</li>
         </ul>
       </section>
 
-      <section className="mt-5">
-        <h2 className="font-serif text-xl font-semibold">When the time comes</h2>
-        <ol className="mt-1 list-decimal space-y-1 pl-5">
+      <section className="mt-5 print:mt-3">
+        <h2 className="font-serif text-xl font-semibold print:text-lg">When the time comes</h2>
+        <ol className="mt-1 list-decimal space-y-1 pl-5 print:space-y-0.5">
           <li>Find the recovery phrase (12 or 24 words) at the place written below. Whoever has it controls everything in the wallet.</li>
           <li>Never type it into a website or share it with anyone who contacts you, even if they offer help. No genuine service asks for it.</li>
           <li>
@@ -218,18 +292,26 @@ function Letter({ address, onReset }: { address: string; onReset: () => void }) 
         </ol>
       </section>
 
-      <section className="avoid-break mt-6 space-y-5">
-        <h2 className="font-serif text-xl font-semibold">Fill in by hand (not on a computer)</h2>
-        {["Where my recovery phrase is kept:", "Who to contact for help:", "Other wallets, hardware wallets and exchange accounts:", "Signed and dated:"].map((l) => (
+      <section className="avoid-break mt-6 space-y-4 print:mt-3 print:space-y-2">
+        <h2 className="font-serif text-xl font-semibold print:text-lg">Fill in by hand (not on a computer)</h2>
+        {(
+          [
+            ["Where my recovery phrase is kept:", 2],
+            ["Who to contact for help:", 1],
+            ["Other wallets, hardware wallets and exchange accounts:", 2],
+            ["Signed and dated:", 1],
+          ] as const
+        ).map(([l, lines]) => (
           <div key={l}>
-            <div className="text-[13px] font-medium">{l}</div>
-            <div className="mt-6 border-b border-black" />
-            <div className="mt-6 border-b border-black" />
+            <div className="text-[13px] font-medium print:text-[12px]">{l}</div>
+            {Array.from({ length: lines }, (_, i) => (
+              <div key={i} className="mt-6 border-b border-black print:mt-4" />
+            ))}
           </div>
         ))}
       </section>
 
-      <footer className="mt-6 border-t border-black pt-3 text-[11px]">
+      <footer className="mt-6 border-t border-black pt-3 text-[11px] print:mt-4 print:pt-2">
         <Attribution compact />
         <div className="mt-1">
           <Disclaimer />

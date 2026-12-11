@@ -85,6 +85,10 @@ describe("pasted secrets", () => {
   it("recognises phrases in any language, keypair arrays and long keys, but not addresses", () => {
     expect(looksSecret("apple river stone candle ocean window maple garden silver rocket planet bridge")).toBe(true);
     expect(looksSecret("的 一 是 在 不 了 有 和 人 这 中 大")).toBe(true);
+    // Spanish BIP-39 words pasted in decomposed form (accent as a separate combining mark).
+    const nfd = "ábaco abdomen abeja abierto abogado abono aborto abrazo abrir abuelo abuso acabar".normalize("NFD");
+    expect(nfd).not.toBe(nfd.normalize("NFC"));
+    expect(looksSecret(nfd)).toBe(true);
     expect(looksSecret(`[${Array.from({ length: 64 }, (_, i) => i).join(",")}]`)).toBe(true);
     expect(looksSecret("5".repeat(88))).toBe(true);
     expect(looksSecret("7A6CrNWAFFBpQTBRo5fULibqqB3MouNLgbVBf8D3MJAx")).toBe(false);

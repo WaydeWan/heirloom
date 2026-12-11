@@ -2,6 +2,8 @@
 
 Two numbers, both reproducible from the scripts and data in this repository. Run them with a CoinGecko Analyst key in `.env`.
 
+Price and market data in this document: data provided by [CoinGecko](https://www.coingecko.com); on-chain data provided by [GeckoTerminal](https://www.geckoterminal.com).
+
 ## 1. Are the date-of-death prices right?
 
 **Question.** When Heirloom says what a token was worth at the end of a given day, how close is that to what the market actually paid?
@@ -40,23 +42,23 @@ Reproduce: `node --conditions=react-server --import tsx scripts/measure/valuatio
 
 **Reference (independent of Heirloom and CoinGecko).** Jupiter's list of verified Solana tokens: 3,842 tokens on 2026-12-11 (`data/measure/spam/jupiter-verified.json`). A verified token that Heirloom labels spam is a false alarm.
 
-**Method** (`scripts/measure/spam-false-alarms.ts`). Each token goes through the app's own classifier (`classify` in `src/lib/classify.ts`) with the same CoinGecko inputs a scan uses: on-chain market data and liquidity, token security info for tokens CoinGecko does not list, and the index of CoinGecko-listed Solana coins used to catch copies. Wallet context does not exist here, so two settings are reported: the token was already held on the date of death (the usual case), and a worst case in which every token arrived after it. Two differences from a real scan: token names come from Jupiter's list rather than on-chain metadata, and the "several tokens with the same name in one wallet" rule cannot fire (there is no wallet), so the figures do not bound false alarms caused by that rule. `results.csv` keeps the CoinGecko inputs used for each token, so the classification can be replayed without the API; `--snapshot` reuses the saved Jupiter list instead of fetching a new one.
+**Method** (`scripts/measure/spam-false-alarms.ts`). Each token goes through the app's own classifier (`classify` in `src/lib/classify.ts`) with the same CoinGecko inputs a scan uses: on-chain market data and liquidity, token security info for tokens CoinGecko does not list, and the index of CoinGecko-listed Solana coins used to catch copies. Wallet context does not exist here, so two settings are reported: the token was already held on the date of death (the usual case), and a worst case in which every token arrived after it. Two differences from a real scan: token names come from Jupiter's list rather than on-chain metadata, and the "several tokens with the same name in one wallet" rule cannot fire (there is no wallet), so the figures do not bound false alarms caused by that rule. `results.csv` keeps each token's decision in both settings and the main CoinGecko inputs (listing, liquidity, last trade, security flags), so the counts can be recomputed offline (`scripts/measure/summarize.ts`) and any single decision checked by hand. Re-running the classifier itself needs the API: the CoinGecko name index used to catch copies is not saved, and `--snapshot` reuses the saved Jupiter list but fetches current CoinGecko data.
 
 **Result.**
 
-| | First run | After the rule changes below |
-|---|---|---|
-| False alarms, held on the date | 15 of 3,842 (0.39%) | 1 of 3,842 (0.03%; 95% CI 0.005-0.15%) |
-| False alarms, worst case | 2,128 of 3,842 (55%) | 6 of 3,842 (0.16%) |
+| | Result (`summary.json`, `results.csv`) |
+|---|---|
+| False alarms, held on the date | 1 of 3,842 (0.03%; 95% CI 0.005-0.15%) |
+| False alarms, worst case (every token arrived after the date) | 6 of 3,842 (0.16%) |
 
-**What changed between the runs, and why.** The first run showed three rules that hurt real tokens:
+**What changed before this run, and why.** An earlier run, before the three rule changes below, put 15 of these verified tokens in "spam" when they were held on the date (listed below). Its full output was not saved, so it is not counted here, and its worst-case figure is not reported. That run showed three rules that hurt real tokens:
 1. A web address or a bait word in the name ("looksmax.org", "Free Joby") was treated as a scam signal even for tokens with a real market. Now it counts only when the token has less than $1,000 of liquidity; tokenized stocks named after their company ("JD.com xStock") are no longer read as links.
 2. A token sharing the name of a CoinGecko-listed coin was treated as a copy on that alone, which caught genuine tokens such as "Bitget Staked SOL". Now a same-name token is a scam only if it also arrived after the date of death or uses bait.
 3. Any worthless token that arrived after the date of death counted as spam. That is also what a dead but genuine project looks like, so such tokens now go to "hard to sell" (value unknown) unless they show bait or deception.
 
 The remaining false alarm is a token called "Watchtower" that uses the symbol wSOL without being Wrapped SOL; Heirloom's rule that a different token using a top token's symbol is an imitation still applies.
 
-**Be careful with the second column.** The rules were changed after looking at the first run's false alarms, so the second run is not an independent test: it shows the rules no longer make those mistakes. `summary.json` and `results.csv` hold the second run; the first run's 15 false alarms were:
+**Be careful with this result.** The rules were changed after looking at the earlier run's false alarms, so this run is not an independent test: it shows the rules no longer make those mistakes. `summary.json` and `results.csv` hold this run; the earlier run's 15 false alarms were:
 
 | Symbol | Name | Rule that fired |
 |---|---|---|
@@ -76,4 +78,4 @@ The remaining false alarm is a token called "Watchtower" that uses the symbol wS
 | 420BLAZEIT | 🔥420BLAZEIT🔥 | bait emoji |
 | TEST | Test | same name as a listed coin, no market |
 
-**Not measured.** How much real spam Heirloom catches. There is no independent public list of Solana spam tokens to check against, so we only report the false-alarm side. Every "spam" label in the app shows the reasons that triggered it.
+**Not measured.** How much real spam Heirloom catches: there is no independent public list of Solana spam tokens to check against, so we only report the false-alarm side. Collectibles (NFTs, including compressed ones) were not part of this test; their checks are covered by unit tests only. Every "spam" label in the app shows the reasons that triggered it.

@@ -3,6 +3,8 @@ import { batchItems, buildTransaction, lamportsReturned, type CleanupItem } from
 import { TOKEN_2022_PROGRAM, TOKEN_PROGRAM } from "@/lib/solana/constants";
 import { clientIp, isValidAddress, rateLimit } from "@/lib/server/guard";
 import { getTokenAccounts, rpc } from "@/lib/server/rpc";
+import { requestDeadline } from "@/lib/server/http";
+import { redact } from "@/lib/server/env";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -20,6 +22,11 @@ interface SimResult {
 }
 
 export async function POST(req: Request) {
+  // Every request it starts must finish inside the 60-second limit.
+  return requestDeadline.run(Date.now() + (process.env.VERCEL ? 52_000 : 150_000), () => handle(req));
+}
+
+async function handle(req: Request): Promise<Response> {
   const rl = rateLimit(`sim:${clientIp(req)}`, 10, 10 * 60_000);
   if (!rl.ok) return Response.json({ error: "Too many requests. Please wait a few minutes." }, { status: 429 });
   let body: { address?: unknown; burn?: unknown };
@@ -96,7 +103,7 @@ export async function POST(req: Request) {
       programControlled,
     });
   } catch (e) {
-    console.error("simulate-cleanup failed:", e instanceof Error ? e.message : e);
+    console.error("simulate-cleanup failed:", redact(e instanceof Error ? e.message : String(e)));
     return Response.json({ error: "Could not run the simulation right now. Please try again later." }, { status: 502 });
   }
 }
