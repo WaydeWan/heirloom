@@ -32,7 +32,10 @@ export default function About() {
           zone where the person died (you choose it; UTC for the sample). It is checked against the token&apos;s on-chain closing price for that day (for a
           day that does not end at midnight UTC, the hourly close at its end); if they differ by more than 5%, the on-chain price is used and both are shown.
         </li>
-        <li>Other Solana tokens: the token&apos;s on-chain daily closing price from CoinGecko&apos;s on-chain data (GeckoTerminal), or its main pool&apos;s.</li>
+        <li>
+          Other Solana tokens: the token&apos;s last on-chain closing price before that moment, or its main pool&apos;s, from CoinGecko&apos;s on-chain data
+          (GeckoTerminal): the daily close when the day ends at midnight UTC, the hourly close otherwise.
+        </li>
         <li>
           Collectibles: the CoinGecko floor price of the collection, when CoinGecko tracks it. CoinGecko does not list Solana collection addresses, so the
           collection is matched by its name; compressed collectibles never get a floor price this way, since copies named after a real collection cost

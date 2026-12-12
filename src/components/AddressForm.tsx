@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
+import { isValidTimeZone, timeZoneLabel } from "@/lib/dates";
 import { SAMPLES } from "@/lib/samples";
 import { looksSecret } from "@/lib/secrets";
 
@@ -21,7 +22,7 @@ function latestIn(tz: string): string {
   return new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10);
 }
 function zoneName(tz: string): string {
-  return tz === "UTC" ? "UTC" : tz.replace(/_/g, " ");
+  return tz.startsWith("Etc/") ? timeZoneLabel(tz) : tz.replace(/_/g, " ");
 }
 
 export function AddressForm() {
@@ -34,7 +35,9 @@ export function AddressForm() {
   const [tz, setTz] = useState("UTC");
   const [zones, setZones] = useState<string[]>(["UTC"]);
   useEffect(() => {
-    const local = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    // A browser that cannot tell its time zone reports none, or a name like "Etc/Unknown".
+    const detected = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const local = detected && isValidTimeZone(detected) ? detected : "UTC";
     let all: string[] = [];
     try {
       all = (Intl as unknown as { supportedValuesOf?: (key: string) => string[] }).supportedValuesOf?.("timeZone") ?? [];
@@ -131,7 +134,7 @@ export function AddressForm() {
           Time zone where they died
         </label>
         <p id="tz-help" className="mt-1 text-sm text-muted">
-          The day is valued as it ended there. This computer&apos;s time zone is filled in; change it if they lived elsewhere.
+          The day is valued as it ended there. Your device&apos;s time zone is filled in; change it if that was somewhere else.
         </p>
         <select
           id="tz"

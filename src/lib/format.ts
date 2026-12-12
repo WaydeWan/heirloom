@@ -1,5 +1,7 @@
 // Formatting helpers shared by the results page, the printable report and the CSV export.
 
+import type { PriceSource } from "./types";
+
 export function usd(n: number | null | undefined, opts: { cents?: boolean } = {}): string {
   if (n === null || n === undefined || !Number.isFinite(n)) return "—";
   const abs = Math.abs(n);
@@ -50,13 +52,15 @@ export function solscanAccount(a: string): string {
   return `https://solscan.io/account/${a}`;
 }
 
-export const SOURCE_LABEL: Record<string, string> = {
+export const SOURCE_LABEL: Record<PriceSource, string> = {
   "coingecko-coin-chart": "CoinGecko price history",
   "coingecko-simple-price": "CoinGecko price",
   "coingecko-onchain-token": "GeckoTerminal on-chain price",
   "coingecko-wallet-balances": "CoinGecko wallet balances",
   "coingecko-onchain-ohlcv": "GeckoTerminal daily close (token)",
+  "coingecko-onchain-ohlcv-hour": "GeckoTerminal hourly close (token)",
   "coingecko-pool-ohlcv": "GeckoTerminal daily close (main pool)",
+  "coingecko-pool-ohlcv-hour": "GeckoTerminal hourly close (main pool)",
   "coingecko-nft-floor": "CoinGecko NFT floor price",
   "coingecko-nft-chart": "CoinGecko NFT floor history",
   none: "No price found",

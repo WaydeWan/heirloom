@@ -413,8 +413,8 @@ function Results({ r, isSample, sampleNote }: { r: ScanResult; isSample: boolean
                 : `What the wallet held on ${dodLabel} could not be rebuilt, so no values are given for that date; each item's price on that date is still listed.`}
             </li>
             <li>
-              Prices on the date are the last CoinGecko price before the end of that day ({localTime(Date.parse(r.dateCutoff) / 1000, r.timeZone ?? "UTC")},{" "}
-              {timeZoneLabel(r.timeZone)}).
+              Prices on the date are the last CoinGecko price, or the last on-chain closing price, before the end of that day (
+              {localTime(Date.parse(r.dateCutoff) / 1000, r.timeZone ?? "UTC")} {timeZoneLabel(r.timeZone)}).
             </li>
             {r.caveats.map((c) => (
               <li key={c}>{c}</li>

@@ -1,8 +1,8 @@
 import "server-only";
 import { PublicKey } from "@solana/web3.js";
 import { classify, collectibleTextFlags, poolImpactSaleUsd, reserveSaleUsd, nameFlags } from "../classify";
-import { checkDateOfDeath, isoDay, longDate } from "../dates";
-import { pickAtOrBefore, reconcileDatePrice } from "../pricing";
+import { checkDateOfDeath, endsAtMidnightUtc, isoDay, longDate } from "../dates";
+import { lastClosedCandleStart, pickAtOrBefore, reconcileDatePrice } from "../pricing";
 import { price as fmtPrice } from "../format";
 import { LAMPORTS_PER_SOL, LST_MINTS, METADATA_PROGRAM, SOL_COINGECKO_ID, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, WSOL_MINT } from "../solana/constants";
 import { base64ToBytes, parseMetadata, type ParsedMetadata } from "../solana/metaplex";
@@ -783,9 +783,11 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
   let dateLookupTimedOut = false;
   let dateLookupErrors = 0;
   // A day that ends at midnight UTC lines up with the on-chain daily candles (the measured method);
-  // a day that ends at another hour (another time zone) uses the hourly candle that ends with it.
-  const utcAligned = (cutoffUnix + 1) % 86400 === 0;
-  const lastHourStart = cutoffUnix + 1 - 3600;
+  // a day that ends at another hour (another time zone) uses the last hourly candle closed by then.
+  const utcAligned = endsAtMidnightUtc(cutoffUnix);
+  const candleStep = utcAligned ? 86400 : 3600;
+  const lastCandleStart = lastClosedCandleStart(cutoffUnix + 1, candleStep);
+  const tokenCloseSource = utcAligned ? "coingecko-onchain-ohlcv" : "coingecko-onchain-ohlcv-hour";
   const solChart = await coinChartRange(SOL_COINGECKO_ID, dayStartUnix, cutoffUnix + 3600).catch(() => [] as Array<[number, number]>);
   const solPoint = pickAtOrBefore(solChart, endMs);
   const solAtDatePrice: PricePoint = solPoint
@@ -857,7 +859,7 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
           return;
         }
         // Listed coins: CoinGecko aggregated price history, cross-checked against the on-chain
-        // daily close (they occasionally disagree by 10-60% for some tokens and dates).
+        // close at the end of the day (they occasionally disagree by 10-60% for some tokens and dates).
         if (h.coingeckoId) {
           let agg: [number, number] | null = null;
           let onchainClose: [number, number] | null = null;
@@ -869,8 +871,8 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
               .catch(noteErr),
             (utcAligned ? tokenOhlcvDay(h.mint!, cutoffUnix + 1, 3) : tokenOhlcvHour(h.mint!, cutoffUnix + 1, 3))
               .then((candles) => {
-                const c = candles.find((k) => k[0] === (utcAligned ? dayStartUnix : lastHourStart));
-                if (c && c[4] > 0) onchainClose = [(c[0] + (utcAligned ? 86400 : 3600)) * 1000, c[4]];
+                const c = candles.find((k) => k[0] === lastCandleStart);
+                if (c && c[4] > 0) onchainClose = [(c[0] + candleStep) * 1000, c[4]];
               })
               .catch(noteErr),
           ]);
@@ -883,14 +885,14 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
                 ? { usd: choice.usd, source: "coingecko-coin-chart", at: new Date(a[0]).toISOString() }
                 : {
                     usd: choice.usd,
-                    source: "coingecko-onchain-ohlcv",
+                    source: tokenCloseSource,
                     at: new Date(o![0]).toISOString(),
                     note: `CoinGecko's aggregated price for that day (${fmtPrice(a[1])}) differs by ${Math.round(choice.diffPct ?? 0)}% from the on-chain closing price, so the on-chain close is used. An adviser may want to check it.`,
                   };
             return;
           }
           if (choice && o) {
-            h.priceAtDate = { usd: choice.usd, source: "coingecko-onchain-ohlcv", at: new Date(o[0]).toISOString() };
+            h.priceAtDate = { usd: choice.usd, source: tokenCloseSource, at: new Date(o[0]).toISOString() };
             return;
           }
         }
@@ -899,13 +901,13 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
         if (!utcAligned) {
           try {
             const candles = await tokenOhlcvHour(mint, cutoffUnix + 1, 24);
-            const c = candles.filter((k) => k[0] <= lastHourStart).sort((a, b) => b[0] - a[0])[0];
+            const c = candles.filter((k) => k[0] <= lastCandleStart).sort((a, b) => b[0] - a[0])[0];
             if (c) {
               h.priceAtDate = {
                 usd: c[4],
-                source: "coingecko-onchain-ohlcv",
+                source: tokenCloseSource,
                 at: new Date((c[0] + 3600) * 1000).toISOString(),
-                note: c[0] < lastHourStart ? "No trades in the last hour of that day; the last hourly close before it is used." : undefined,
+                note: c[0] < lastCandleStart ? "No trades in the last hour of that day; the last hourly close before it is used." : undefined,
               };
               return;
             }
@@ -937,15 +939,15 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
         const pool = (h as HoldingInternal)._onchain?.topPool?.address;
         if (pool) {
           try {
-            const step = utcAligned ? 86400 : 3600;
             const candles = utcAligned ? await poolOhlcvDay(pool, mint, cutoffUnix + 1, 3) : await poolOhlcvHour(pool, mint, cutoffUnix + 1, 24);
-            const c = candles.filter((k) => k[0] + step <= cutoffUnix + 1).sort((a, b) => b[0] - a[0])[0];
+            const c = candles.filter((k) => k[0] <= lastCandleStart).sort((a, b) => b[0] - a[0])[0];
             if (c) {
+              const gap = utcAligned ? ` No trades that day; last close from ${isoDay(c[0])}.` : " No trades in the last hour of that day; the last close before it is used.";
               h.priceAtDate = {
                 usd: c[4],
-                source: "coingecko-pool-ohlcv",
-                at: new Date((c[0] + step) * 1000).toISOString(),
-                note: `${utcAligned ? "Daily" : "Hourly"} close in its main pool today (${short(pool)}).${c[0] + step < cutoffUnix + 1 ? (utcAligned ? ` No trades that day; last close from ${isoDay(c[0])}.` : " No trades in the last hour of that day; the last close before it is used.") : ""}`,
+                source: utcAligned ? "coingecko-pool-ohlcv" : "coingecko-pool-ohlcv-hour",
+                at: new Date((c[0] + candleStep) * 1000).toISOString(),
+                note: `${utcAligned ? "Daily" : "Hourly"} close in its main pool today (${short(pool)}).${c[0] < lastCandleStart ? gap : ""}`,
               };
               return;
             }

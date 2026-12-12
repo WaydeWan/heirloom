@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { Attribution, Disclaimer } from "@/components/Attribution";
 import { buildChecklist } from "@/lib/checklist";
 import { loadCached, runScan, saveCached } from "@/lib/client/scanClient";
-import { localTime, longDate, timeZoneLabel } from "@/lib/dates";
+import { endsAtMidnightUtc, localTime, longDate, timeZoneLabel } from "@/lib/dates";
 import { dateTime, price, qty, shortAddr, SOURCE_LABEL, usd } from "@/lib/format";
 import { SAMPLES } from "@/lib/samples";
 import type { Holding, ScanResult } from "@/lib/types";
@@ -42,6 +42,10 @@ export function ReportView({ address, date, tz = "UTC" }: { address: string; dat
   if (!r) return <div className="mx-auto max-w-3xl px-5 py-16 text-lg text-muted">{status}</div>;
 
   const dod = longDate(r.dateOfDeath);
+  const cutoffUnix = Math.floor(Date.parse(r.dateCutoff) / 1000);
+  const zone = timeZoneLabel(r.timeZone);
+  // Which on-chain candles the date prices come from (see scan.ts): daily ones fit only a day that ends at midnight UTC.
+  const utcDay = endsAtMidnightUtc(cutoffUnix);
   const sample = SAMPLES.find((s) => s.address === r.address);
   const kept = r.holdings.filter((h) => h.group !== "spam");
   const spam = r.holdings.filter((h) => h.group === "spam");
@@ -77,7 +81,7 @@ export function ReportView({ address, date, tz = "UTC" }: { address: string; dat
             )}
             <Row
               k="Date of death"
-              v={`${dod} (values at the end of that day where the person died: ${localTime(Date.parse(r.dateCutoff) / 1000, r.timeZone ?? "UTC")}, ${timeZoneLabel(r.timeZone)})`}
+              v={`${dod}. Values are as of the end of that day where the person died: ${localTime(cutoffUnix, r.timeZone ?? "UTC")} ${zone}${zone === "UTC" ? "" : ` (${localTime(cutoffUnix, "UTC")} UTC)`}.`}
             />
             <Row k="Report generated" v={`${dateTime(r.generatedAt)} with Heirloom`} />
             <Row k="Blockchain" v="Solana mainnet. All figures in US dollars." />
@@ -110,7 +114,8 @@ export function ReportView({ address, date, tz = "UTC" }: { address: string; dat
             {r.rebuild.complete && r.totals.unpricedAtDateCount > 0 && (
               <tr>
                 <td colSpan={4} className="py-1 text-[11.5px] text-[#555]">
-                  {r.totals.unpricedAtDateCount} item(s) are not included in the values on that date: no price for that day, or not known to be held then.
+                  {r.totals.unpricedAtDateCount} item{r.totals.unpricedAtDateCount === 1 ? " is" : "s are"} not included in the values on that date: no price for
+                  that day, or not known to be held then.
                 </td>
               </tr>
             )}
@@ -139,7 +144,8 @@ export function ReportView({ address, date, tz = "UTC" }: { address: string; dat
         {(r.ownerActivityAfterDate?.signedByOwner ?? 0) > 0 && (
           <p className="mt-2 font-semibold">
             Warning: {r.ownerActivityAfterDate!.incomplete ? "at least " : ""}
-            {r.ownerActivityAfterDate!.signedByOwner} transaction(s) were signed with this wallet&apos;s key after the date of death.
+            {r.ownerActivityAfterDate!.signedByOwner} transaction{r.ownerActivityAfterDate!.signedByOwner === 1 ? " was" : "s were"} signed with this
+            wallet&apos;s key after the date of death.
           </p>
         )}
         {(r.ownerActivityAfterDate?.signedByOwner ?? 0) === 0 && r.ownerActivityAfterDate?.incomplete && !r.programControlled && (
@@ -231,10 +237,10 @@ export function ReportView({ address, date, tz = "UTC" }: { address: string; dat
             Staked SOL includes staking rewards earned after the date.
           </li>
           <li>
-            Prices on the date: for coins listed on CoinGecko, the last CoinGecko hourly price at or before the end of that day ({timeZoneLabel(r.timeZone)}), checked against the
-            token&apos;s on-chain daily close (when they differ by more than 5%, the on-chain close is used and both are noted); for other tokens, the
-            GeckoTerminal daily close of the token; for collectibles, the CoinGecko collection floor price. Values on the date use market prices; values today
-            for hard-to-sell items use the realistic sale value.
+            Prices on the date: for coins listed on CoinGecko, the last CoinGecko hourly price at or before the end of that day ({zone}), checked against the
+            token&apos;s on-chain {utcDay ? "daily" : "hourly"} close then (when they differ by more than 5%, the on-chain close is used and both are noted); for
+            other tokens, the token&apos;s last GeckoTerminal {utcDay ? "daily" : "hourly"} close before the end of that day; for collectibles, the CoinGecko
+            collection floor price. Values on the date use market prices; values today for hard-to-sell items use the realistic sale value.
           </li>
           <li>
             Groups: &quot;spam&quot; uses the token&apos;s name, market data, CoinGecko security data and when it arrived; &quot;hard to sell&quot; uses pool
@@ -334,7 +340,7 @@ function HoldingRows({ h, i }: { h: Holding; i: number }) {
         <td colSpan={7} className="pb-1.5 text-[10.5px] text-[#555]">
           On date: {SOURCE_LABEL[h.priceAtDate.source]}
           {h.priceAtDate.at ? `, ${dateTime(h.priceAtDate.at)}` : ""}
-          {h.priceAtDate.note ? ` (${h.priceAtDate.note})` : ""}. Today: {SOURCE_LABEL[h.priceNow.source]}
+          {h.priceAtDate.note ? ` (${h.priceAtDate.note.replace(/\.$/, "")})` : ""}. Today: {SOURCE_LABEL[h.priceNow.source]}
           {h.priceNow.at ? `, ${dateTime(h.priceNow.at)}` : ""}. Quantity on date: {h.quantityAtDateMethod}.
         </td>
       </tr>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkDateOfDeath } from "./dates";
+import { checkDateOfDeath, endsAtMidnightUtc, timeZoneLabel } from "./dates";
 
 const NOW = new Date("2026-12-10T12:00:00Z");
 
@@ -41,5 +41,44 @@ describe("checkDateOfDeath in a time zone", () => {
     expect(checkDateOfDeath("2026-12-09", NOW, "Pacific/Honolulu").ok).toBe(true);
     expect(checkDateOfDeath("2026-06-01", NOW, "Mars/Olympus").ok).toBe(false);
     expect(checkDateOfDeath("2026-06-01", NOW, "UTC; drop table").ok).toBe(false);
+  });
+});
+
+describe("days with unusual ends", () => {
+  const end = (date: string, tz: string) => new Date(checkDateOfDeath(date, NOW, tz).cutoffUnix! * 1000).toISOString();
+
+  it("ends the day at the jump when daylight saving skips midnight", () => {
+    // Chile, 5 September 2026: 23:59:59 (UTC-4) was followed by 01:00 on the 6th (UTC-3).
+    expect(end("2026-09-05", "America/Santiago")).toBe("2026-09-06T03:59:59.000Z");
+    expect(end("2026-09-04", "America/Santiago")).toBe("2026-09-05T03:59:59.000Z");
+    expect(end("2026-09-06", "America/Santiago")).toBe("2026-09-07T02:59:59.000Z");
+  });
+
+  it("ends the day at the first midnight when the clock shows it twice", () => {
+    // Jordan, 29 October 2021: the clock went back from 01:00 to 00:00, so midnight came at 21:00 and 22:00 UTC.
+    expect(end("2021-10-28", "Asia/Amman")).toBe("2021-10-28T20:59:59.000Z");
+  });
+
+  it("handles zones offset by half an hour", () => {
+    expect(end("2026-09-15", "Asia/Kolkata")).toBe("2026-09-15T18:29:59.000Z");
+  });
+
+  it("knows which days end at midnight UTC", () => {
+    expect(endsAtMidnightUtc(checkDateOfDeath("2026-09-15", NOW).cutoffUnix!)).toBe(true);
+    expect(endsAtMidnightUtc(checkDateOfDeath("2026-09-15", NOW, "America/Los_Angeles").cutoffUnix!)).toBe(false);
+    // London keeps UTC in winter only.
+    expect(endsAtMidnightUtc(checkDateOfDeath("2026-12-01", NOW, "Europe/London").cutoffUnix!)).toBe(true);
+    expect(endsAtMidnightUtc(checkDateOfDeath("2026-07-01", NOW, "Europe/London").cutoffUnix!)).toBe(false);
+  });
+});
+
+describe("timeZoneLabel", () => {
+  it("names the place in plain words", () => {
+    expect(timeZoneLabel("America/Los_Angeles")).toBe("Los Angeles time");
+    expect(timeZoneLabel("America/Indiana/Knox")).toBe("Knox, Indiana time");
+    expect(timeZoneLabel("Etc/UTC")).toBe("UTC");
+    expect(timeZoneLabel(undefined)).toBe("UTC");
+    // The sign in these names is reversed: this one is eight hours behind UTC.
+    expect(timeZoneLabel("Etc/GMT+8")).toBe("UTC-8");
   });
 });

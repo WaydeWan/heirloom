@@ -43,9 +43,9 @@ CoinGecko data drives every value, every "hard to sell" estimate and most spam s
 | Wallet holdings with USD value and liquidity, used to fill in names and prices missing from the on-chain token data (Analyst plan) | `GET /onchain/wallets/{address}/balances?networks=solana` |
 | Tokens that arrived in existing token accounts after the date of death, for the rebuild (Analyst plan) | `GET /onchain/networks/solana/wallets/{address}/transfers` (30-day windows) |
 | Today's price of listed coins (SOL, USDC, JUP, ...) | `GET /simple/price` |
-| Price on the date of death for listed coins (last hourly price before the end of the day), cross-checked against the on-chain daily close | `GET /coins/{id}/market_chart/range` + `GET /onchain/networks/solana/tokens/{address}/ohlcv/day` |
-| Price on the date of death for long-tail tokens (daily close, Analyst plan) | `GET /onchain/networks/solana/tokens/{address}/ohlcv/day` |
-| Fallback: the same from the token's main pool | `GET /onchain/networks/solana/pools/{pool}/ohlcv/day` |
+| Price on the date of death for listed coins (last hourly price before the end of the day), cross-checked against the on-chain close | `GET /coins/{id}/market_chart/range` + `GET /onchain/networks/solana/tokens/{address}/ohlcv/day` (`/ohlcv/hour` when the day does not end at midnight UTC) |
+| Price on the date of death for long-tail tokens (last daily or hourly close, Analyst plan) | `GET /onchain/networks/solana/tokens/{address}/ohlcv/day` or `/ohlcv/hour` |
+| Fallback: the same from the token's main pool | `GET /onchain/networks/solana/pools/{pool}/ohlcv/day` or `/ohlcv/hour` |
 | Security signals for unknown tokens: honeypot, mint and freeze authority, GeckoTerminal trust score, holders | `GET /onchain/networks/solana/tokens/{address}/info` |
 | Catching copies of real tokens: names, symbols and Solana addresses of every listed coin | `GET /coins/list?include_platform=true` |
 | NFT collections, floor price today and on the date of death | `GET /nfts/list`, `GET /nfts/{id}`, `GET /nfts/{id}/market_chart` |
@@ -56,7 +56,7 @@ The realistic sale value of a thinly traded token comes from its total trading l
 
 Both numbers reproduce from the scripts and data in this repo ([docs/measurements.md](docs/measurements.md)).
 
-- **Date-of-death prices.** For 21 Solana tokens that also trade on Coinbase or Kraken, on 45 dates from January 2025 to November 2026 (933 token-days), Heirloom's end-of-day price was within 1% of the exchange's daily close 95.1% of the time and within 5% 99.1% of the time (median difference 0.14%). Cross-checking CoinGecko's aggregated price against the on-chain close lifts the 5% figure from 96.9%; the largest remaining difference (24%, TRUMP on one date) is a case where the on-chain close was the outlier, and Heirloom shows both prices there.
+- **Date-of-death prices.** For 21 Solana tokens that also trade on Coinbase or Kraken, on 45 dates from January 2025 to November 2026 (933 token-days, each ending at midnight UTC), Heirloom's end-of-day price was within 1% of the exchange's daily close 95.1% of the time and within 5% 99.1% of the time (median difference 0.14%). Cross-checking CoinGecko's aggregated price against the on-chain close lifts the 5% figure from 96.9%; the largest remaining difference (24%, TRUMP on one date) is a case where the on-chain close was the outlier, and Heirloom shows both prices there.
 - **False alarms.** Of Jupiter's 3,842 verified tokens, Heirloom labels 1 as spam (0.03%) when the token was held on the date of death, and 6 (0.16%) in a worst case where every token arrived afterwards. An earlier run flagged 15 (listed in the doc; its full output was not kept); three rules were changed after seeing those cases, so this is not an independent test.
 
 ## How Solana is used

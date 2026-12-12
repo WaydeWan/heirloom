@@ -38,14 +38,19 @@ function offsetMs(tz: string, atMs: number): number {
   return asUtc - Math.floor(atMs / 1000) * 1000;
 }
 
-/** The UTC instant (ms) at which the wall clock in `tz` shows midnight at the start of y-m-d. */
+/**
+ * The UTC instant (ms) at which the calendar day y-m-d starts in `tz`: the first midnight the clock
+ * shows there or, where daylight saving starts at midnight (Chile, Cuba) and the clock skips it, that jump.
+ */
 export function zonedMidnightUtcMs(y: number, m: number, d: number, tz: string): number {
   const wall = Date.UTC(y, m - 1, d);
-  let guess = wall - offsetMs(tz, wall);
-  // A second pass settles days when the offset changes (daylight saving).
-  const second = wall - offsetMs(tz, guess);
-  if (second !== guess) guess = second;
-  return guess;
+  const before = offsetMs(tz, wall - 86_400_000);
+  const after = offsetMs(tz, wall + 86_400_000);
+  // The larger offset gives the earlier instant; take the first one at which the clock really shows midnight.
+  for (const offset of [Math.max(before, after), Math.min(before, after)]) {
+    if (offsetMs(tz, wall - offset) === offset) return wall - offset;
+  }
+  return wall - before;
 }
 
 export function checkDateOfDeath(iso: string, now = new Date(), tz = "UTC"): DateCheck {
@@ -69,12 +74,20 @@ export function checkDateOfDeath(iso: string, now = new Date(), tz = "UTC"): Dat
   return { ok: true, cutoffUnix: Math.floor(cutoffMs / 1000) };
 }
 
-/** "UTC", or "America/Los_Angeles time" written for people: "Los Angeles time (America)". */
+/** A time zone written for people: "UTC", "Los Angeles time", "Knox, Indiana time". */
 export function timeZoneLabel(tz: string | null | undefined): string {
-  if (!tz || tz === "UTC" || tz === "Etc/UTC") return "UTC";
-  const parts = tz.split("/");
-  const city = parts[parts.length - 1].replace(/_/g, " ");
-  return parts.length > 1 ? `${city} time (${parts[0].replace(/_/g, " ")})` : `${city} time`;
+  if (!tz || /^(Etc\/)?(UTC|GMT|UCT|Zulu|Universal)$/.test(tz)) return "UTC";
+  // "Etc/GMT+8" means eight hours behind UTC: the sign in these names is reversed.
+  const fixed = /^Etc\/GMT([+-])(\d{1,2})$/.exec(tz);
+  if (fixed) return fixed[2] === "0" ? "UTC" : `UTC${fixed[1] === "+" ? "-" : "+"}${fixed[2]}`;
+  const parts = tz.replace(/_/g, " ").split("/");
+  const city = parts[parts.length - 1];
+  return parts.length > 2 ? `${city}, ${parts[1]} time` : `${city} time`;
+}
+
+/** Whether a day ended at midnight UTC, given its last second. On-chain daily candles then fit it exactly. */
+export function endsAtMidnightUtc(cutoffUnix: number): boolean {
+  return (cutoffUnix + 1) % 86_400 === 0;
 }
 
 /** A Unix time as the wall clock in `tz` shows it, e.g. "11:59:59 PM, Sep 15, 2026". */

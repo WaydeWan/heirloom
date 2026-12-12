@@ -17,7 +17,7 @@ export interface DatePriceChoice {
 }
 
 /**
- * Choose the price for a date from CoinGecko's aggregated price and the on-chain daily close.
+ * Choose the price for a date from CoinGecko's aggregated price and the on-chain close at the end of it.
  * The aggregated price is used unless the on-chain close differs from it by more than
  * `thresholdPct`; then the on-chain close (actual trades on Solana that day) is used and the
  * disagreement is reported. Checked against Coinbase and Kraken closes in data/measure/valuation.
@@ -28,6 +28,14 @@ export function reconcileDatePrice(aggregated: number | null, onchain: number | 
   if (onchain === null || !(onchain > 0)) return { usd: aggregated, from: "aggregated", diffPct: null };
   const diffPct = (Math.abs(aggregated - onchain) / onchain) * 100;
   return diffPct > thresholdPct ? { usd: onchain, from: "onchain", diffPct } : { usd: aggregated, from: "aggregated", diffPct };
+}
+
+/**
+ * Start (Unix seconds) of the last on-chain candle that had closed by `endUnix`. Candles start on whole
+ * steps of `stepSec` in UTC, so a day that ends at half past (India) uses the hour that closed before it.
+ */
+export function lastClosedCandleStart(endUnix: number, stepSec: number): number {
+  return Math.floor(endUnix / stepSec) * stepSec - stepSec;
 }
 
 /** Unix seconds: [start of the UTC day, end of the UTC day] for a YYYY-MM-DD date. */

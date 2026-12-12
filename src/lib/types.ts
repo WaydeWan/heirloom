@@ -17,7 +17,9 @@ export type PriceSource =
   | "coingecko-onchain-token" // /onchain/networks/solana/tokens/multi (price_usd)
   | "coingecko-wallet-balances" // /onchain/wallets/{address}/balances
   | "coingecko-onchain-ohlcv" // /onchain/networks/solana/tokens/{mint}/ohlcv/day
+  | "coingecko-onchain-ohlcv-hour" // /onchain/networks/solana/tokens/{mint}/ohlcv/hour
   | "coingecko-pool-ohlcv" // /onchain/networks/solana/pools/{pool}/ohlcv/day
+  | "coingecko-pool-ohlcv-hour" // /onchain/networks/solana/pools/{pool}/ohlcv/hour
   | "coingecko-nft-floor" // /nfts/{id}
   | "coingecko-nft-chart" // /nfts/{id}/market_chart
   | "none";

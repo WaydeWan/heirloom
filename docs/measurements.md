@@ -16,7 +16,7 @@ Price and market data in this document: data provided by [CoinGecko](https://www
 1. CoinGecko's aggregated price: the last hourly point of `/coins/{id}/market_chart/range` at or before 00:00 UTC of the next day.
 2. Cross-check: GeckoTerminal's on-chain daily close for the token (`/onchain/networks/solana/tokens/{mint}/ohlcv/day`). If the two differ by more than 5%, Heirloom uses the on-chain close and shows both numbers to the user.
 
-This measures days that end at midnight UTC. The app also lets the user pick the time zone where the person died; for a day that ends at another hour it applies the same rule at that moment, with the hourly on-chain close (`/ohlcv/hour`) as the cross-check. That variant is not separately measured here.
+This measures days that end at midnight UTC. The app also lets the user pick the time zone where the person died; for a day that ends at another hour it applies the same rule at that moment, with the last hourly on-chain close by then (`/ohlcv/hour`) as the cross-check. That variant is not separately measured here.
 
 **Result** (`data/measure/valuation/summary.json`, generated 2026-12-11):
 
