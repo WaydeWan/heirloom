@@ -97,7 +97,7 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
   const timeZone = input.timeZone || "UTC";
   const dc = checkDateOfDeath(input.dateOfDeath, new Date(), timeZone);
   if (!dc.ok || !dc.cutoffUnix) {
-    yield { type: "error", message: dc.error ?? "Invalid date." };
+    yield { type: "error", check: "date", message: dc.error ?? "Invalid date." };
     return;
   }
   // People paste all sorts of addresses from explorers: say plainly when it is not a wallet.
@@ -105,6 +105,7 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
   if (accountKind?.kind === "mint") {
     yield {
       type: "error",
+      check: "address",
       message: "That is the address of a token (its mint), not of a wallet. Paste the wallet's own address: in a wallet app it is shown under \"Receive\".",
     };
     return;
@@ -112,12 +113,13 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
   if (accountKind?.kind === "token-account") {
     yield {
       type: "error",
+      check: "address",
       message: `That is a token account, which belongs to the wallet ${accountKind.owner ?? "that owns it"}. Look up that wallet's address instead.`,
     };
     return;
   }
   if (accountKind?.kind === "program") {
-    yield { type: "error", message: "That is the address of a program (an app on Solana), not of a wallet." };
+    yield { type: "error", check: "address", message: "That is the address of a program (an app on Solana), not of a wallet." };
     return;
   }
   const cutoffUnix = dc.cutoffUnix;
@@ -256,6 +258,7 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
     if (!used) {
       yield {
         type: "error",
+        check: "address",
         message:
           "Nothing has ever happened at this address on Solana: it holds nothing and has never been part of a transaction. Check that the whole address was copied correctly.",
       };

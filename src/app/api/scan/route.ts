@@ -16,8 +16,8 @@ function line(ev: ScanEvent): Uint8Array<ArrayBuffer> {
   return new TextEncoder().encode(JSON.stringify(ev) + "\n") as Uint8Array<ArrayBuffer>;
 }
 
-function jsonError(status: number, message: string, headers: Record<string, string> = {}) {
-  return new Response(JSON.stringify({ type: "error", message } satisfies ScanEvent) + "\n", {
+function jsonError(status: number, message: string, headers: Record<string, string> = {}, check?: "address" | "date") {
+  return new Response(JSON.stringify({ type: "error", message, check } satisfies ScanEvent) + "\n", {
     status,
     headers: { "content-type": "application/x-ndjson; charset=utf-8", ...headers },
   });
@@ -36,7 +36,7 @@ export async function POST(req: Request) {
   if (!rawAddress || !date) return jsonError(400, "Please enter a wallet address and a date.");
   if (!isValidTimeZone(tz)) return jsonError(400, "Please choose a time zone from the list.");
   if (!isValidAddress(rawAddress) && !isSolName(rawAddress)) {
-    return jsonError(400, "That doesn't look like a Solana wallet address. It should be 32 to 44 letters and numbers, or a name ending in .sol.");
+    return jsonError(400, "That doesn't look like a Solana wallet address. It should be 32 to 44 letters and numbers, or a name ending in .sol.", {}, "address");
   }
 
   const cacheKey = `${rawAddress}|${date}|${tz}`;
@@ -70,7 +70,7 @@ export async function POST(req: Request) {
             controller.enqueue(line({ type: "progress", step: `Looking up ${rawAddress.toLowerCase()}` }));
             const resolved = await resolveSolName(rawAddress);
             if (!resolved) {
-              controller.enqueue(line({ type: "error", message: `We couldn't find the name ${rawAddress}. Check the spelling, or paste the wallet address instead.` }));
+              controller.enqueue(line({ type: "error", check: "address", message: `We couldn't find the name ${rawAddress}. Check the spelling, or paste the wallet address instead.` }));
               return;
             }
             address = resolved;

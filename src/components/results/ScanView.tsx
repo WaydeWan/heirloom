@@ -41,7 +41,7 @@ type Phase = { step: string; detail?: string };
 export function ScanView({ address, date, tz = "UTC", isSample }: { address: string; date: string; tz?: string; isSample: boolean }) {
   const [phases, setPhases] = useState<Phase[]>([]);
   const [result, setResult] = useState<ScanResult | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ message: string; check?: "address" | "date" } | null>(null);
   const started = useRef(false);
   const sample = SAMPLES.find((s) => s.address === address);
 
@@ -60,7 +60,7 @@ export function ScanView({ address, date, tz = "UTC", isSample }: { address: str
       date,
       (ev) => {
         if (ev.type === "progress") setPhases((p) => [...p, { step: ev.step, detail: ev.detail }]);
-        if (ev.type === "error") setError(ev.message);
+        if (ev.type === "error") setError({ message: ev.message, check: ev.check });
         if (ev.type === "result") {
           saveCached(address, date, ev.result, tz);
           setResult(ev.result);
@@ -68,14 +68,14 @@ export function ScanView({ address, date, tz = "UTC", isSample }: { address: str
       },
       undefined,
       tz,
-    ).catch(() => setError("We couldn't reach Heirloom's server. Check your connection and try again."));
+    ).catch(() => setError({ message: "We couldn't reach Heirloom's server. Check your connection and try again." }));
   }, [address, date, tz]);
 
   if (error) {
     return (
       <div className="mx-auto max-w-3xl px-5 py-16">
-        <h1 className="font-serif text-3xl font-semibold">We couldn&apos;t finish the lookup</h1>
-        <p className="mt-4 text-lg text-muted">{error}</p>
+        <h1 className="font-serif text-3xl font-semibold">{error.check ? `Please check the ${error.check}` : "We couldn't finish the lookup"}</h1>
+        <p className="mt-4 text-lg break-words text-muted">{error.message}</p>
         <Link href="/" className="mt-8 inline-block rounded-lg bg-accent px-5 py-3 text-white">
           Back to the start
         </Link>

@@ -208,4 +208,4 @@ export interface ScanResult {
 export type ScanEvent =
   | { type: "progress"; step: string; detail?: string }
   | { type: "result"; result: ScanResult }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string; /** What the visitor should correct; absent when the lookup itself failed. */ check?: "address" | "date" };
