@@ -23,7 +23,7 @@ Screenshots use the sample wallet: the public treasury of a Solana DAO, not a pe
 
 1. **A complete inventory.** SOL, SPL and Token-2022 tokens, native stake accounts (with validator, activation state, lockups and who can withdraw), liquid staking tokens, NFTs (compressed NFTs too, when a DAS provider is configured), and empty token accounts whose SOL deposit can be reclaimed.
 2. **Holdings on the date of death, rebuilt.** A wallet keeps changing after its owner dies: spam arrives, payments come in, and sometimes someone uses the key. Heirloom reverses every balance change after the end of the date of death, so the quantities on that date are rebuilt rather than assumed: the wallet's own transactions come from the Solana RPC, and tokens sent into its existing token accounts come from CoinGecko's wallet transfers endpoint (or, without an Analyst key, from each token account's history on the RPC). Items that arrived later are marked, and any transaction signed with the wallet's own key after that date raises a warning.
-3. **Value on two dates.** Every holding is valued at the end of the date of death (UTC) and today, with the source and timestamp of each price.
+3. **Value on two dates.** Every holding is valued at the end of the date of death in the time zone where the person died (the user picks it; the browser's own zone is filled in) and today, with the source and timestamp of each price.
 4. **Three groups, each with its reasons.**
    - *Has real value*: liquid, valued at the market price.
    - *Hard to sell*: thin liquidity or no market. Heirloom estimates a realistic sale value for the whole holding from the token's pool balances, next to the face value.

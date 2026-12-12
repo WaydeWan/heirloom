@@ -5,12 +5,12 @@ import { useEffect, useRef, useState } from "react";
 import { Attribution, Disclaimer } from "@/components/Attribution";
 import { buildChecklist } from "@/lib/checklist";
 import { loadCached, runScan, saveCached } from "@/lib/client/scanClient";
-import { longDate } from "@/lib/dates";
+import { localTime, longDate, timeZoneLabel } from "@/lib/dates";
 import { dateTime, price, qty, shortAddr, SOURCE_LABEL, usd } from "@/lib/format";
 import { SAMPLES } from "@/lib/samples";
 import type { Holding, ScanResult } from "@/lib/types";
 
-export function ReportView({ address, date }: { address: string; date: string }) {
+export function ReportView({ address, date, tz = "UTC" }: { address: string; date: string; tz?: string }) {
   const [r, setR] = useState<ScanResult | null>(null);
   const [status, setStatus] = useState("Preparing the report…");
   const started = useRef(false);
@@ -18,20 +18,26 @@ export function ReportView({ address, date }: { address: string; date: string })
   useEffect(() => {
     if (started.current) return;
     started.current = true;
-    const cached = loadCached(address, date);
+    const cached = loadCached(address, date, tz);
     if (cached) {
       setR(cached);
       return;
     }
-    runScan(address, date, (ev) => {
-      if (ev.type === "progress") setStatus(ev.step + "…");
-      if (ev.type === "error") setStatus(ev.message);
-      if (ev.type === "result") {
-        saveCached(address, date, ev.result);
-        setR(ev.result);
-      }
-    }).catch(() => setStatus("Could not reach the server."));
-  }, [address, date]);
+    runScan(
+      address,
+      date,
+      (ev) => {
+        if (ev.type === "progress") setStatus(ev.step + "…");
+        if (ev.type === "error") setStatus(ev.message);
+        if (ev.type === "result") {
+          saveCached(address, date, ev.result, tz);
+          setR(ev.result);
+        }
+      },
+      undefined,
+      tz,
+    ).catch(() => setStatus("Could not reach the server."));
+  }, [address, date, tz]);
 
   if (!r) return <div className="mx-auto max-w-3xl px-5 py-16 text-lg text-muted">{status}</div>;
 
@@ -47,7 +53,7 @@ export function ReportView({ address, date }: { address: string; date: string })
       <div className="no-print mb-6 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-paper px-4 py-3 text-sm">
         <span>This page is laid out for printing. Use “Print” and choose “Save as PDF” to keep a copy.</span>
         <span className="flex gap-3">
-          <Link href={`/wallet?address=${encodeURIComponent(r.address)}&date=${r.dateOfDeath}`} className="underline">
+          <Link href={`/wallet?address=${encodeURIComponent(r.inputName ?? r.address)}&date=${r.dateOfDeath}&tz=${encodeURIComponent(r.timeZone ?? "UTC")}`} className="underline">
             Back
           </Link>
           <button onClick={() => window.print()} className="rounded-md bg-accent px-4 py-1.5 text-white">
@@ -69,7 +75,10 @@ export function ReportView({ address, date }: { address: string; date: string })
                 v={`${r.inputName}. The wallet was found from this name: it is the wallet that owns the name today. If the name changed hands after the date of death, this may not be the person's wallet.`}
               />
             )}
-            <Row k="Date of death" v={`${dod} (values at the end of that day, 23:59:59 UTC)`} />
+            <Row
+              k="Date of death"
+              v={`${dod} (values at the end of that day where the person died: ${localTime(Date.parse(r.dateCutoff) / 1000, r.timeZone ?? "UTC")}, ${timeZoneLabel(r.timeZone)})`}
+            />
             <Row k="Report generated" v={`${dateTime(r.generatedAt)} with Heirloom`} />
             <Row k="Blockchain" v="Solana mainnet. All figures in US dollars." />
             <Row k="Price data" v="Data provided by CoinGecko (coingecko.com/en/api). On-chain data provided by GeckoTerminal (geckoterminal.com)." />
@@ -222,7 +231,7 @@ export function ReportView({ address, date }: { address: string; date: string })
             Staked SOL includes staking rewards earned after the date.
           </li>
           <li>
-            Prices on the date: for coins listed on CoinGecko, the last CoinGecko hourly price at or before 00:00 UTC on the following day, checked against the
+            Prices on the date: for coins listed on CoinGecko, the last CoinGecko hourly price at or before the end of that day ({timeZoneLabel(r.timeZone)}), checked against the
             token&apos;s on-chain daily close (when they differ by more than 5%, the on-chain close is used and both are noted); for other tokens, the
             GeckoTerminal daily close of the token; for collectibles, the CoinGecko collection floor price. Values on the date use market prices; values today
             for hard-to-sell items use the realistic sale value.

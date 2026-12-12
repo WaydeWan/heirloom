@@ -1,5 +1,6 @@
 import { ScanView } from "@/components/results/ScanView";
 import { looksSecret } from "@/lib/secrets";
+import { isValidTimeZone } from "@/lib/dates";
 import Link from "next/link";
 
 export const dynamic = "force-dynamic";
@@ -8,6 +9,7 @@ export default async function WalletPage({ searchParams }: { searchParams: Promi
   const sp = await searchParams;
   const address = typeof sp.address === "string" ? sp.address.trim() : "";
   const date = typeof sp.date === "string" ? sp.date.trim() : "";
+  const tz = typeof sp.tz === "string" && isValidTimeZone(sp.tz) ? sp.tz : "UTC";
   if (!address || !date) {
     return (
       <div className="mx-auto max-w-3xl px-5 py-16">
@@ -34,5 +36,5 @@ export default async function WalletPage({ searchParams }: { searchParams: Promi
       </div>
     );
   }
-  return <ScanView key={`${address}|${date}`} address={address} date={date} isSample={sp.sample === "1"} />;
+  return <ScanView key={`${address}|${date}|${tz}`} address={address} date={date} tz={tz} isSample={sp.sample === "1"} />;
 }

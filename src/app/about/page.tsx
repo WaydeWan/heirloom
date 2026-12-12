@@ -28,8 +28,9 @@ export default function About() {
       <h2 className="mt-8 font-serif text-2xl font-semibold">3. Prices, from CoinGecko</h2>
       <ul className="mt-2 list-disc space-y-1 pl-6">
         <li>
-          Coins listed on CoinGecko: the CoinGecko price history, taking the last hourly price at or before midnight UTC at the end of the date. It is
-          checked against the token&apos;s on-chain closing price that day; if they differ by more than 5%, the on-chain price is used and both are shown.
+          Coins listed on CoinGecko: the CoinGecko price history, taking the last hourly price at or before the end of the date of death in the time
+          zone where the person died (you choose it; UTC for the sample). It is checked against the token&apos;s on-chain closing price for that day (for a
+          day that does not end at midnight UTC, the hourly close at its end); if they differ by more than 5%, the on-chain price is used and both are shown.
         </li>
         <li>Other Solana tokens: the token&apos;s on-chain daily closing price from CoinGecko&apos;s on-chain data (GeckoTerminal), or its main pool&apos;s.</li>
         <li>

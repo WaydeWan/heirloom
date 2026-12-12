@@ -19,10 +19,12 @@ import {
   nftListSolana,
   onchainTokens,
   poolOhlcvDay,
+  poolOhlcvHour,
   refusedFamilies,
   simplePrice,
   tokenInfo,
   tokenOhlcvDay,
+  tokenOhlcvHour,
   walletBalances,
   walletTransfers,
   type OnchainToken,
@@ -34,6 +36,7 @@ import { effectiveRpc, serverConfig } from "./env";
 import { MAX_STAKE_ACCOUNTS, rebuildSince, rebuildStakeAccounts } from "./history";
 import { DeadlineError, limiter } from "./http";
 import {
+  getAccountKind,
   getAverageSlotSeconds,
   getBalanceAt,
   getEpochInfo,
@@ -41,6 +44,7 @@ import {
   getMultipleAccountsBase64,
   getStakeAccounts,
   getTokenAccountsAt,
+  hasAnyTransaction,
   type ParsedMintInfo,
   type ParsedTokenAccount,
 } from "./rpc";
@@ -49,6 +53,8 @@ export interface ScanInput {
   address: string;
   inputName?: string | null;
   dateOfDeath: string;
+  /** Where the person died (IANA name); the date is valued at the end of that day there. Default UTC. */
+  timeZone?: string;
 }
 
 const MAX_TOKEN_MINTS = 250;
@@ -88,9 +94,30 @@ function short(a: string): string {
 /** Runs the whole scan, yielding progress events and finally the result. */
 export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
   const owner = input.address;
-  const dc = checkDateOfDeath(input.dateOfDeath);
+  const timeZone = input.timeZone || "UTC";
+  const dc = checkDateOfDeath(input.dateOfDeath, new Date(), timeZone);
   if (!dc.ok || !dc.cutoffUnix) {
     yield { type: "error", message: dc.error ?? "Invalid date." };
+    return;
+  }
+  // People paste all sorts of addresses from explorers: say plainly when it is not a wallet.
+  const accountKind = await getAccountKind(owner).catch(() => null);
+  if (accountKind?.kind === "mint") {
+    yield {
+      type: "error",
+      message: "That is the address of a token (its mint), not of a wallet. Paste the wallet's own address: in a wallet app it is shown under \"Receive\".",
+    };
+    return;
+  }
+  if (accountKind?.kind === "token-account") {
+    yield {
+      type: "error",
+      message: `That is a token account, which belongs to the wallet ${accountKind.owner ?? "that owns it"}. Look up that wallet's address instead.`,
+    };
+    return;
+  }
+  if (accountKind?.kind === "program") {
+    yield { type: "error", message: "That is the address of a program (an app on Solana), not of a wallet." };
     return;
   }
   const cutoffUnix = dc.cutoffUnix;
@@ -221,6 +248,19 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
         ? "Compressed collectibles (a cheap kind of NFT, often used for spam) were not checked: the configured data provider rejected its key."
         : "Compressed collectibles (a cheap kind of NFT, often used for spam) were not checked, because no DAS data provider is configured.",
     );
+  }
+
+  // An address that holds nothing and never took part in a transaction was most likely mistyped.
+  if (lamports === 0 && splAccounts.length === 0 && t22Accounts.length === 0 && stakeRes.v.length === 0 && dasAssets.length === 0) {
+    const used = await hasAnyTransaction(owner).catch(() => true);
+    if (!used) {
+      yield {
+        type: "error",
+        message:
+          "Nothing has ever happened at this address on Solana: it holds nothing and has never been part of a transaction. Check that the whole address was copied correctly.",
+      };
+      return;
+    }
   }
 
   // ---------------------------------------------------------------- 2. History after the date
@@ -742,6 +782,10 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
   const priceDeadline = startedAt + 50_000;
   let dateLookupTimedOut = false;
   let dateLookupErrors = 0;
+  // A day that ends at midnight UTC lines up with the on-chain daily candles (the measured method);
+  // a day that ends at another hour (another time zone) uses the hourly candle that ends with it.
+  const utcAligned = (cutoffUnix + 1) % 86400 === 0;
+  const lastHourStart = cutoffUnix + 1 - 3600;
   const solChart = await coinChartRange(SOL_COINGECKO_ID, dayStartUnix, cutoffUnix + 3600).catch(() => [] as Array<[number, number]>);
   const solPoint = pickAtOrBefore(solChart, endMs);
   const solAtDatePrice: PricePoint = solPoint
@@ -823,10 +867,10 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
                 agg = pickAtOrBefore(pts, endMs);
               })
               .catch(noteErr),
-            tokenOhlcvDay(h.mint!, cutoffUnix + 1, 3)
+            (utcAligned ? tokenOhlcvDay(h.mint!, cutoffUnix + 1, 3) : tokenOhlcvHour(h.mint!, cutoffUnix + 1, 3))
               .then((candles) => {
-                const c = candles.find((k) => k[0] === dayStartUnix);
-                if (c && c[4] > 0) onchainClose = [(c[0] + 86400) * 1000, c[4]];
+                const c = candles.find((k) => k[0] === (utcAligned ? dayStartUnix : lastHourStart));
+                if (c && c[4] > 0) onchainClose = [(c[0] + (utcAligned ? 86400 : 3600)) * 1000, c[4]];
               })
               .catch(noteErr),
           ]);
@@ -850,17 +894,40 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
             return;
           }
         }
-        // Long-tail tokens: on-chain daily candle from the most liquid pool.
+        // Long-tail tokens: on-chain daily candle from the most liquid pool (hourly when the day does not end at midnight UTC).
         const mint = h.mint!;
+        if (!utcAligned) {
+          try {
+            const candles = await tokenOhlcvHour(mint, cutoffUnix + 1, 24);
+            const c = candles.filter((k) => k[0] <= lastHourStart).sort((a, b) => b[0] - a[0])[0];
+            if (c) {
+              h.priceAtDate = {
+                usd: c[4],
+                source: "coingecko-onchain-ohlcv",
+                at: new Date((c[0] + 3600) * 1000).toISOString(),
+                note: c[0] < lastHourStart ? "No trades in the last hour of that day; the last hourly close before it is used." : undefined,
+              };
+              return;
+            }
+          } catch (e) {
+            noteErr(e); // then fall back to daily candles
+          }
+        }
         try {
           const candles = await tokenOhlcvDay(mint, cutoffUnix + 1, 3);
-          const c = candles.filter((k) => k[0] <= dayStartUnix).sort((a, b) => b[0] - a[0])[0];
+          // The last daily candle that had closed by the end of that day.
+          const c = candles.filter((k) => k[0] + 86400 <= cutoffUnix + 1).sort((a, b) => b[0] - a[0])[0];
           if (c) {
             h.priceAtDate = {
               usd: c[4],
               source: "coingecko-onchain-ohlcv",
               at: new Date((c[0] + 86400) * 1000).toISOString(),
-              note: c[0] < dayStartUnix ? `No trades that day; last close from ${isoDay(c[0])}.` : undefined,
+              note:
+                c[0] + 86400 < cutoffUnix + 1 - 3600
+                  ? utcAligned
+                    ? `No trades that day; last close from ${isoDay(c[0])}.`
+                    : `Last daily close before the end of that day (${isoDay(c[0])}, UTC day).`
+                  : undefined,
             };
             return;
           }
@@ -870,14 +937,15 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
         const pool = (h as HoldingInternal)._onchain?.topPool?.address;
         if (pool) {
           try {
-            const candles = await poolOhlcvDay(pool, mint, cutoffUnix + 1, 3);
-            const c = candles.filter((k) => k[0] <= dayStartUnix).sort((a, b) => b[0] - a[0])[0];
+            const step = utcAligned ? 86400 : 3600;
+            const candles = utcAligned ? await poolOhlcvDay(pool, mint, cutoffUnix + 1, 3) : await poolOhlcvHour(pool, mint, cutoffUnix + 1, 24);
+            const c = candles.filter((k) => k[0] + step <= cutoffUnix + 1).sort((a, b) => b[0] - a[0])[0];
             if (c) {
               h.priceAtDate = {
                 usd: c[4],
                 source: "coingecko-pool-ohlcv",
-                at: new Date((c[0] + 86400) * 1000).toISOString(),
-                note: `Daily close in its main pool today (${short(pool)}).${c[0] < dayStartUnix ? ` No trades that day; last close from ${isoDay(c[0])}.` : ""}`,
+                at: new Date((c[0] + step) * 1000).toISOString(),
+                note: `${utcAligned ? "Daily" : "Hourly"} close in its main pool today (${short(pool)}).${c[0] + step < cutoffUnix + 1 ? (utcAligned ? ` No trades that day; last close from ${isoDay(c[0])}.` : " No trades in the last hour of that day; the last close before it is used.") : ""}`,
               };
               return;
             }
@@ -1097,6 +1165,7 @@ export async function* scanWallet(input: ScanInput): AsyncGenerator<ScanEvent> {
     address: owner,
     inputName: input.inputName ?? null,
     dateOfDeath: input.dateOfDeath,
+    timeZone,
     dateCutoff: new Date(cutoffUnix * 1000).toISOString(),
     generatedAt: new Date().toISOString(),
     holdings,

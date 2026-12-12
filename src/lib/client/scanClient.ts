@@ -2,11 +2,11 @@
 
 import type { ScanEvent, ScanResult } from "../types";
 
-const KEY = (address: string, date: string) => `heirloom:scan:${address}|${date}`;
+const KEY = (address: string, date: string, tz: string) => `heirloom:scan:${address}|${date}|${tz}`;
 
-export function loadCached(address: string, date: string): ScanResult | null {
+export function loadCached(address: string, date: string, tz = "UTC"): ScanResult | null {
   try {
-    const raw = sessionStorage.getItem(KEY(address, date));
+    const raw = sessionStorage.getItem(KEY(address, date, tz));
     if (!raw) return null;
     const r = JSON.parse(raw) as ScanResult;
     // Keep cached results for 15 minutes.
@@ -17,22 +17,22 @@ export function loadCached(address: string, date: string): ScanResult | null {
   }
 }
 
-export function saveCached(address: string, date: string, r: ScanResult) {
+export function saveCached(address: string, date: string, r: ScanResult, tz = "UTC") {
   // Keep only results a retry would not improve.
   if (r.pricesIncomplete || r.rebuild.reason === "lookup-failed" || r.rebuild.reason === "time-limit") return;
   try {
-    sessionStorage.setItem(KEY(address, date), JSON.stringify(r));
+    sessionStorage.setItem(KEY(address, date, tz), JSON.stringify(r));
   } catch {
     /* storage full or disabled: fine */
   }
 }
 
 /** POST /api/scan and stream NDJSON events to `onEvent`. */
-export async function runScan(address: string, date: string, onEvent: (ev: ScanEvent) => void, signal?: AbortSignal): Promise<void> {
+export async function runScan(address: string, date: string, onEvent: (ev: ScanEvent) => void, signal?: AbortSignal, tz = "UTC"): Promise<void> {
   const res = await fetch("/api/scan", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ address, date }),
+    body: JSON.stringify({ address, date, tz }),
     signal,
   });
   if (!res.body) {

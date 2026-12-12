@@ -1,18 +1,27 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { SAMPLES } from "@/lib/samples";
 import { looksSecret } from "@/lib/secrets";
 
 const ADDRESS_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const NAME_RE = /^[a-z0-9-_]{1,63}\.sol$/i;
-function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
+/** Today's date (YYYY-MM-DD) as the wall clock shows it in a time zone. */
+function todayIn(tz: string): string {
+  try {
+    return new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+  } catch {
+    return new Date().toISOString().slice(0, 10);
+  }
 }
-/** The latest date the picker offers: the day must be over everywhere (UTC), as the lookup values the end of it. */
-function latestIso(): string {
-  return new Date(Date.now() - 86400_000).toISOString().slice(0, 10);
+/** The latest date the picker offers: yesterday there, the last day that has fully ended. */
+function latestIn(tz: string): string {
+  const [y, m, d] = todayIn(tz).split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10);
+}
+function zoneName(tz: string): string {
+  return tz === "UTC" ? "UTC" : tz.replace(/_/g, " ");
 }
 
 export function AddressForm() {
@@ -21,6 +30,20 @@ export function AddressForm() {
   const [date, setDate] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [phraseWarning, setPhraseWarning] = useState(false);
+  // Where the person died: the day is valued as it ended there. Starts as this computer's time zone.
+  const [tz, setTz] = useState("UTC");
+  const [zones, setZones] = useState<string[]>(["UTC"]);
+  useEffect(() => {
+    const local = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    let all: string[] = [];
+    try {
+      all = (Intl as unknown as { supportedValuesOf?: (key: string) => string[] }).supportedValuesOf?.("timeZone") ?? [];
+    } catch {
+      all = [];
+    }
+    setZones([...new Set([local, "UTC", ...all])]);
+    setTz(local);
+  }, []);
 
   function onAddressChange(v: string) {
     if (looksSecret(v)) {
@@ -45,8 +68,8 @@ export function AddressForm() {
       setError("Please enter the date of death.");
       return;
     }
-    if (date >= todayIso()) {
-      setError("Please choose a date before today.");
+    if (date > latestIn(tz)) {
+      setError("Please choose a date that has already ended in that time zone.");
       return;
     }
     if (date < "2020-03-16") {
@@ -54,7 +77,7 @@ export function AddressForm() {
       return;
     }
     setError(null);
-    router.push(`/wallet?address=${encodeURIComponent(a)}&date=${date}`);
+    router.push(`/wallet?address=${encodeURIComponent(a)}&date=${date}&tz=${encodeURIComponent(tz)}`);
   }
 
   return (
@@ -96,12 +119,33 @@ export function AddressForm() {
           id="date"
           type="date"
           min="2020-03-16"
-          max={latestIso()}
+          max={latestIn(tz)}
           aria-describedby="date-help"
           value={date}
           onChange={(e) => setDate(e.target.value)}
           className="mt-2 rounded-lg border border-line bg-card px-4 py-3 text-[15px] shadow-sm focus:border-accent focus:outline-none"
         />
+      </div>
+      <div>
+        <label htmlFor="tz" className="block text-sm font-medium text-ink">
+          Time zone where they died
+        </label>
+        <p id="tz-help" className="mt-1 text-sm text-muted">
+          The day is valued as it ended there. This computer&apos;s time zone is filled in; change it if they lived elsewhere.
+        </p>
+        <select
+          id="tz"
+          value={tz}
+          onChange={(e) => setTz(e.target.value)}
+          aria-describedby="tz-help"
+          className="mt-2 w-full max-w-sm rounded-lg border border-line bg-card px-4 py-3 text-[15px] shadow-sm focus:border-accent focus:outline-none"
+        >
+          {zones.map((z) => (
+            <option key={z} value={z}>
+              {zoneName(z)}
+            </option>
+          ))}
+        </select>
       </div>
       {error && (
         <p role="alert" className="text-sm text-spam">

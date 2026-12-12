@@ -173,7 +173,9 @@ export interface ScanResult {
   /** The `.sol` name the user typed, when they typed one. */
   inputName?: string | null;
   dateOfDeath: string; // YYYY-MM-DD
-  /** End of the date of death, UTC, used for the price lookups and the rebuild. */
+  /** Where the person died (IANA time zone name): the date is valued at the end of that day there. */
+  timeZone: string;
+  /** End of the date of death in that time zone (an ISO instant), used for the price lookups and the rebuild. */
   dateCutoff: string;
   generatedAt: string;
   holdings: Holding[];

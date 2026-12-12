@@ -1,6 +1,7 @@
 import "server-only";
 import { effectiveRpc, redact, rejectProviderKey } from "./env";
 import { fetchJson, HttpError, limiter } from "./http";
+import { TOKEN_2022_PROGRAM, TOKEN_PROGRAM } from "../solana/constants";
 
 // Minimal JSON-RPC client for Solana. Runs on the server only, so an RPC key in the URL
 // never reaches the browser.
@@ -317,6 +318,33 @@ export interface ParsedTransaction {
       instructions?: ParsedInstruction[];
     };
   };
+}
+
+/**
+ * What kind of account an address is: a wallet (or an account the System program or another program
+ * owns), a token's mint, a token account (with its owner wallet), a program, or nothing at all.
+ */
+export async function getAccountKind(
+  address: string,
+): Promise<{ kind: "none" | "wallet" | "mint" | "token-account" | "program"; owner?: string }> {
+  const res = await rpc<{
+    value: { owner: string; executable: boolean; data: { parsed?: { type?: string; info?: { owner?: string } } } | unknown } | null;
+  }>("getAccountInfo", [address, { encoding: "jsonParsed" }]);
+  const v = res.value;
+  if (!v) return { kind: "none" };
+  if (v.executable) return { kind: "program" };
+  if (v.owner === TOKEN_PROGRAM || v.owner === TOKEN_2022_PROGRAM) {
+    const parsed = (v.data as { parsed?: { type?: string; info?: { owner?: string } } })?.parsed;
+    if (parsed?.type === "mint") return { kind: "mint" };
+    if (parsed?.type === "account") return { kind: "token-account", owner: parsed.info?.owner };
+  }
+  return { kind: "wallet" };
+}
+
+/** Whether the address has ever appeared in a transaction. */
+export async function hasAnyTransaction(address: string): Promise<boolean> {
+  const res = await rpc<Array<{ signature: string }>>("getSignaturesForAddress", [address, { limit: 1 }]);
+  return res.length > 0;
 }
 
 export async function getParsedTransaction(signature: string): Promise<ParsedTransaction | null> {

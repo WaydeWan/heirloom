@@ -344,6 +344,26 @@ export async function tokenOhlcvDay(mint: string, beforeUnix: number, limit = 3)
   return res.data?.attributes?.ohlcv_list ?? [];
 }
 
+/** Hourly candles for a token, for a date of death that ends at a time other than midnight UTC. */
+export async function tokenOhlcvHour(mint: string, beforeUnix: number, limit = 3): Promise<Array<[number, number, number, number, number, number]>> {
+  const res = await cg<{ data: { attributes: { ohlcv_list: Array<[number, number, number, number, number, number]> } } }>(
+    `/onchain/networks/solana/tokens/${mint}/ohlcv/hour`,
+    { before_timestamp: beforeUnix, limit, currency: "usd", include_empty_intervals: true },
+    { family: "token-ohlcv", ttlMs: 7 * DAY },
+  );
+  return res.data?.attributes?.ohlcv_list ?? [];
+}
+
+/** Hourly candles for one pool (see poolOhlcvDay). */
+export async function poolOhlcvHour(pool: string, token: string, beforeUnix: number, limit = 3): Promise<Array<[number, number, number, number, number, number]>> {
+  const res = await cg<{ data: { attributes: { ohlcv_list: Array<[number, number, number, number, number, number]> } } }>(
+    `/onchain/networks/solana/pools/${pool}/ohlcv/hour`,
+    { before_timestamp: beforeUnix, limit, currency: "usd", token, include_empty_intervals: true },
+    { family: "pool-ohlcv", ttlMs: 7 * DAY },
+  );
+  return res.data?.attributes?.ohlcv_list ?? [];
+}
+
 /** Daily candles for one pool. `token` picks which side's price ("base", "quote" or a token address). */
 export async function poolOhlcvDay(pool: string, token: string, beforeUnix: number, limit = 3): Promise<Array<[number, number, number, number, number, number]>> {
   const res = await cg<{ data: { attributes: { ohlcv_list: Array<[number, number, number, number, number, number]> } } }>(

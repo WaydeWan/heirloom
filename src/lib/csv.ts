@@ -65,7 +65,9 @@ export function toCsv(r: ScanResult): string {
   rows.push(["Notes"].map(cell));
   const sample = SAMPLES.find((s) => s.address === r.address);
   if (sample) rows.push([`Sample wallet: ${sample.note} The date is an example, not a real date of death.`].map(cell));
-  rows.push([`Wallet ${r.address}; date of death ${r.dateOfDeath} (values at 23:59:59 UTC that day); generated ${r.generatedAt}.`].map(cell));
+  rows.push(
+    [`Wallet ${r.address}; date of death ${r.dateOfDeath} (values at 23:59:59 that day, ${r.timeZone ?? "UTC"}; that is ${r.dateCutoff} UTC); generated ${r.generatedAt}.`].map(cell),
+  );
   if (r.inputName) {
     rows.push([`The wallet was found from the name ${r.inputName}: it is the wallet that owns the name today. If the name changed hands after the date of death, this may not be the person's wallet.`].map(cell));
   }

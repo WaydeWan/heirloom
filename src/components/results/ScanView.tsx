@@ -6,7 +6,7 @@ import { Attribution } from "@/components/Attribution";
 import { buildChecklist } from "@/lib/checklist";
 import { loadCached, runScan, saveCached } from "@/lib/client/scanClient";
 import { toCsv } from "@/lib/csv";
-import { longDate } from "@/lib/dates";
+import { localTime, longDate, timeZoneLabel } from "@/lib/dates";
 import { qty, qtyShort, shortAddr, usd } from "@/lib/format";
 import { SAMPLES } from "@/lib/samples";
 import type { Group, Holding, ScanResult } from "@/lib/types";
@@ -38,7 +38,7 @@ const GROUP_META: Record<Group, { title: string; blurb: string; tone: string; so
 
 type Phase = { step: string; detail?: string };
 
-export function ScanView({ address, date, isSample }: { address: string; date: string; isSample: boolean }) {
+export function ScanView({ address, date, tz = "UTC", isSample }: { address: string; date: string; tz?: string; isSample: boolean }) {
   const [phases, setPhases] = useState<Phase[]>([]);
   const [result, setResult] = useState<ScanResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -48,22 +48,28 @@ export function ScanView({ address, date, isSample }: { address: string; date: s
   useEffect(() => {
     if (started.current) return;
     started.current = true;
-    const cached = loadCached(address, date);
+    const cached = loadCached(address, date, tz);
     if (cached) {
       setResult(cached);
       return;
     }
     // One request per page view. (React's development mode mounts effects twice; the ref above
     // stops the second run, so the request must not be aborted on that first unmount.)
-    runScan(address, date, (ev) => {
-      if (ev.type === "progress") setPhases((p) => [...p, { step: ev.step, detail: ev.detail }]);
-      if (ev.type === "error") setError(ev.message);
-      if (ev.type === "result") {
-        saveCached(address, date, ev.result);
-        setResult(ev.result);
-      }
-    }).catch(() => setError("We couldn't reach Heirloom's server. Check your connection and try again."));
-  }, [address, date]);
+    runScan(
+      address,
+      date,
+      (ev) => {
+        if (ev.type === "progress") setPhases((p) => [...p, { step: ev.step, detail: ev.detail }]);
+        if (ev.type === "error") setError(ev.message);
+        if (ev.type === "result") {
+          saveCached(address, date, ev.result, tz);
+          setResult(ev.result);
+        }
+      },
+      undefined,
+      tz,
+    ).catch(() => setError("We couldn't reach Heirloom's server. Check your connection and try again."));
+  }, [address, date, tz]);
 
   if (error) {
     return (
@@ -153,7 +159,7 @@ function Results({ r, isSample, sampleNote }: { r: ScanResult; isSample: boolean
     .sort((a, b) => b.weight - a.weight)
     .slice(0, 4);
   // A lookup by .sol name keeps the name, so the report says how the wallet was found.
-  const reportHref = `/report?address=${encodeURIComponent(r.inputName ?? r.address)}&date=${r.dateOfDeath}`;
+  const reportHref = `/report?address=${encodeURIComponent(r.inputName ?? r.address)}&date=${r.dateOfDeath}&tz=${encodeURIComponent(r.timeZone ?? "UTC")}`;
 
   function downloadCsv() {
     const blob = new Blob([toCsv(r)], { type: "text/csv;charset=utf-8" });
@@ -201,7 +207,7 @@ function Results({ r, isSample, sampleNote }: { r: ScanResult; isSample: boolean
           note={
             r.rebuild.complete
               ? [
-                  "Value at the end of that day (UTC), from the quantities held then, excluding spam.",
+                  `Value at the end of that day (${timeZoneLabel(r.timeZone)}), from the quantities held then, excluding spam.`,
                   r.totals.unpricedAtDateCount > 0
                     ? `${r.totals.unpricedAtDateCount} item${r.totals.unpricedAtDateCount === 1 ? " is" : "s are"} not included: no price for that day, or not known to be held then.`
                     : "",
@@ -406,7 +412,10 @@ function Results({ r, isSample, sampleNote }: { r: ScanResult; isSample: boolean
                 ? `Quantities on ${dodLabel} are rebuilt from the wallet's transactions after that date.`
                 : `What the wallet held on ${dodLabel} could not be rebuilt, so no values are given for that date; each item's price on that date is still listed.`}
             </li>
-            <li>Prices on the date are the last CoinGecko price before midnight UTC at the end of that day.</li>
+            <li>
+              Prices on the date are the last CoinGecko price before the end of that day ({localTime(Date.parse(r.dateCutoff) / 1000, r.timeZone ?? "UTC")},{" "}
+              {timeZoneLabel(r.timeZone)}).
+            </li>
             {r.caveats.map((c) => (
               <li key={c}>{c}</li>
             ))}

@@ -35,6 +35,7 @@ function result(holdings: Holding[]): ScanResult {
   return {
     address: "Addr1111111111111111111111111111111111111111",
     dateOfDeath: "2026-06-01",
+    timeZone: "UTC",
     dateCutoff: "2026-06-01T23:59:59.000Z",
     generatedAt: "2026-12-11T00:00:00.000Z",
     holdings,

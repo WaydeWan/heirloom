@@ -1,6 +1,7 @@
 import { scanWallet } from "@/lib/server/scan";
 import { resolveSolName } from "@/lib/server/sns";
 import { clientIp, endScan, isSolName, isValidAddress, rateLimit, tryStartScan } from "@/lib/server/guard";
+import { isValidTimeZone } from "@/lib/dates";
 import { requestDeadline, TtlCache } from "@/lib/server/http";
 import { redact } from "@/lib/server/env";
 import type { ScanEvent, ScanResult } from "@/lib/types";
@@ -23,7 +24,7 @@ function jsonError(status: number, message: string, headers: Record<string, stri
 }
 
 export async function POST(req: Request) {
-  let body: { address?: unknown; date?: unknown };
+  let body: { address?: unknown; date?: unknown; tz?: unknown };
   try {
     body = await req.json();
   } catch {
@@ -31,12 +32,14 @@ export async function POST(req: Request) {
   }
   const rawAddress = typeof body.address === "string" ? body.address.trim() : "";
   const date = typeof body.date === "string" ? body.date.trim() : "";
+  const tz = typeof body.tz === "string" && body.tz.trim() ? body.tz.trim() : "UTC";
   if (!rawAddress || !date) return jsonError(400, "Please enter a wallet address and a date.");
+  if (!isValidTimeZone(tz)) return jsonError(400, "Please choose a time zone from the list.");
   if (!isValidAddress(rawAddress) && !isSolName(rawAddress)) {
     return jsonError(400, "That doesn't look like a Solana wallet address. It should be 32 to 44 letters and numbers, or a name ending in .sol.");
   }
 
-  const cacheKey = `${rawAddress}|${date}`;
+  const cacheKey = `${rawAddress}|${date}|${tz}`;
   const cached = resultCache.get(cacheKey);
   if (cached) {
     return new Response(line({ type: "result", result: cached }), { headers: { "content-type": "application/x-ndjson; charset=utf-8" } });
@@ -72,7 +75,7 @@ export async function POST(req: Request) {
             address = resolved;
             inputName = rawAddress.toLowerCase();
           }
-          for await (const ev of scanWallet({ address, inputName, dateOfDeath: date })) {
+          for await (const ev of scanWallet({ address, inputName, dateOfDeath: date, timeZone: tz })) {
             // Results a retry could improve (a price or part of the history did not load) are not kept.
             const retryable = ev.type === "result" && (ev.result.pricesIncomplete || ev.result.rebuild.reason === "lookup-failed" || ev.result.rebuild.reason === "time-limit");
             if (ev.type === "result" && !retryable) resultCache.set(cacheKey, ev.result, 10 * 60_000);
