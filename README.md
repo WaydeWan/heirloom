@@ -7,7 +7,7 @@ Heirloom is a web app for families and executors sorting out the estate of someo
 Built for the Long Tail hackathon (Superteam × CoinGecko), Consumer Apps track. **Everything in this repository was built from 2026-12-10 onwards.**
 
 - Live app: https://heirloom-estate-kappa.vercel.app
-- Demo video (≤ 3 min): _to be added_
+- Demo video (2:40): https://youtu.be/hFeb-S7AX5M
 
 > Heirloom never asks for a recovery phrase or a private key, and it warns the user if they paste one.
 
